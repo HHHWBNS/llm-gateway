@@ -1,0 +1,52 @@
+# =============================================================================
+#  .gitignore —— 本项目包含 185MB 的 web/node_modules 与运行期产物，
+#  下面几行是必须的（漏了就有把依赖树与数据库提交进去的风险）。
+# =============================================================================
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ---- 虚拟环境 ----
+.venv/
+venv/
+env/
+
+# ---- 运行期数据（**必须忽略**：SQLite 库、日志、进程号） ----
+var/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# ---- 真实环境配置（只提交 .example） ----
+.env
+.env.local
+!.env.example
+
+# ---- 前端依赖与产物 ----
+web/node_modules*/
+node_modules/
+web/dist/
+dist/
+web/.vite/
+.vite/
+*.tsbuildinfo
+
+# ---- 编辑器与系统 ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- 临时文件（本项目在 Windows 上用原子写，会留 .tmp） ----
+*.tmp
+.*.tmpdir/

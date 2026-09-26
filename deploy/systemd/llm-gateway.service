@@ -1,0 +1,59 @@
+[Unit]
+Description=LLM 网关（单服务：/v1 业务面 + /admin/v1 管理面）
+Documentation=file:///opt/llm-gateway/README.md
+# Redis 是限流的硬依赖，放在前面可以避免「网关起来了但限流降级」那一段窗口
+After=network-online.target redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llmgw
+Group=llmgw
+WorkingDirectory=/opt/llm-gateway
+
+# 配置来自 .env（网关进程自己会读它，见 gateway/envfile.py）。
+# 用 EnvironmentFile 也能读，但要注意：EnvironmentFile 的语法与 .env 不完全一样
+# （不支持 `#` 行尾注释、值的引号规则不同），所以这里**不重复注入**，
+# 只给部署侧需要覆盖的少数变量留位置。
+# Environment="GW_LOG_LEVEL=INFO"
+
+# 强制 UTF-8 stdio。**这一条是必需的**：本 unit 把 stdout 重定向到文件，
+# 在 zh-CN locale 下 Python 会用 locale 编码（GBK）写文件，
+# 结果是「GBK 日志 + uvicorn 的 ASCII 行」混在一起，任何 UTF-8 工具都读不了
+# （实测踩到过：启动那一行日志直接变成乱码）。
+Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONUTF8=1
+
+# 注意这里没有 --workers：
+#   1) 每个 worker 都会跑一遍 lifespan → 账单滚动/告警评估/数据保留各跑 N 份；
+#   2) 第 2 个 worker 绑定 GW_ADMIN_PORT 会失败 → 启动失败甚至崩溃重启循环。
+# 要横向扩，先给后台任务加 Redis 锁（见 docs/KNOWN-GAPS.md 的 G8）。
+ExecStart=/opt/llm-gateway/.venv/bin/python -m uvicorn gateway.main:app \
+    --host 0.0.0.0 --port 8001 --no-server-header
+
+# 崩溃自动拉起；限速避免「起不来→疯狂重启」把日志刷爆
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# 停止时给足时间：进程退出路径会把旁路审计队列刷完盘（UsageLedger.stop），
+# 直接 SIGKILL 会丢掉最后几秒的审计记录。
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# SSE 长连接 + MySQL 连接池：默认 1024 个 fd 很快就用完
+LimitNOFILE=65535
+
+# 只读加固：配置与代码目录不给写权限（.env 里有密钥，别让进程能改自己）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/llm-gateway/var
+
+StandardOutput=append:/var/log/llm-gateway/gateway.log
+StandardError=append:/var/log/llm-gateway/gateway.log
+
+[Install]
+WantedBy=multi-user.target

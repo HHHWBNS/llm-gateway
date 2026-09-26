@@ -1,0 +1,37 @@
+{
+  "name": "llm-gateway-console",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "LLM 网关管理控制台（独立前端工程，只调用网关管理面 /admin/v1，不碰业务面 /v1 的对话流量）",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "comments": {
+    "versions": [
+      "依赖版本刻意写**精确值**（不带 ^），因为这是开发机实际验证过的组合：",
+      "vue-tsc --noEmit 与 vite build 都在这些版本上通过。",
+      "本机离线，无法生成 pnpm-lock.yaml（pnpm 缺 registry 元数据缓存）。",
+      "联网后建议执行一次 `pnpm install` 生成 lockfile 并提交，之后用 --frozen-lockfile 安装。",
+      "详见 docs/DEPLOY-CHECKLIST.md 第 2 节。"
+    ]
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "2.3.2",
+    "element-plus": "2.14.6",
+    "vue": "3.5.43"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.4",
+    "@vitejs/plugin-vue": "5.2.4",
+    "typescript": "5.9.3",
+    "vite": "5.4.21",
+    "vue-tsc": "2.2.12"
+  }
+}

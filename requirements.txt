@@ -1,0 +1,68 @@
+# =============================================================================
+#  LLM 网关（单服务）Python 依赖
+#
+#  版本为**开发机实际验证通过的版本**（不是随手写的范围值）：
+#  自检脚本 tools/check_deploy_ready.py 与端到端脚本 tools/verify_gateway.py
+#  都在这套版本上跑过。
+#
+#  安装：
+#      python -m venv .venv
+#      .venv/bin/pip install -r requirements.txt          # Linux/macOS
+#      .venv\Scripts\pip install -r requirements.txt      # Windows
+#
+#  说明：
+#  · 注释保持 ASCII —— pip 用系统 locale 解码 requirements 文件，
+#    GBK locale 下含中文的注释会导致解析失败（本项目踩过一次）。
+#  · aiomysql 是**可选**的：只有 GW_DB_BACKEND=mysql 时才需要。
+#  · redis 客户端是**自研**的（gateway/ratelimit/redis_client.py），不需要 redis 包。
+# =============================================================================
+
+# ---- Web 框架与契约 ----
+fastapi==0.141.1
+uvicorn[standard]==0.53.0
+pydantic==2.13.5
+starlette==1.6.0
+
+# ---- 上游调用（网关 -> 模型供应商） ----
+httpx==0.28.1
+
+# ---- 示例环境文件里的 pydantic-settings 目前未直接使用；
+#      配置由 gateway/config.py 自行读环境变量，保留以备后用 ----
+pydantic-settings==2.15.0
+
+# ---- HTTP 解析栈（httpx 与 uvicorn 的间接依赖，显式钉住便于复现） ----
+httpcore==1.0.9
+h11==0.16.0
+anyio==4.15.1
+certifi==2026.7.22
+idna==3.20
+typing-extensions==4.16.0
+annotated-types==0.8.0
+click==8.5.0
+
+# ---- 表单/文件上传（Starlette 的 multipart，保留依赖） ----
+python-multipart==0.0.32
+
+# ---- 可选：MySQL 后端（GW_DB_BACKEND=mysql 时需要） ----
+# aiomysql==0.3.2
+#
+# cryptography 看着像「可选」，实际**用 MySQL 就必须装**：
+# MySQL 8 的默认认证插件是 caching_sha2_password，在**非 TLS 连接**上做完整认证时
+# 客户端要用 RSA 公钥加密密码，PyMySQL/aiomysql 那一步需要 cryptography。
+# 缺了它报的是 `RuntimeError: 'cryptography' package is required for sha256_password
+# or caching_sha2_password auth methods` —— 而且**不是每次都报**：服务端有
+# caching_sha2 的 fast-path 缓存，缓存命中时不需要 RSA，于是同一个账号有时连得上、
+# 有时连不上（本项目实测：用 root 一直正常，换成新建的专用账号立刻失败）。
+# 结论：不要赌缓存命中，直接装。
+# cryptography==50.0.1
+#
+# cffi / pycparser 是 cryptography 的依赖，pip 会自动带上；这里列出便于离线复现。
+# cffi==2.1.1
+# pycparser==3.0
+
+# ---- 可选：自检脚本用 --try-mysql 核对表结构时需要（同步驱动，脚本用同步方式查询） ----
+# pymysql==1.2.3
+
+# ---- 开发/验证 ----
+# pytest>=8.3
+# pytest-asyncio>=0.24
