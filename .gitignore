@@ -11,6 +11,11 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+# 覆盖率产物：本机观测量，不进仓库（P13-20 跑 --cov 时生成的）
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 
 # ---- 虚拟环境 ----
 .venv/
