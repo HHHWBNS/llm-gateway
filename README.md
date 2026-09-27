@@ -27,8 +27,10 @@ OpenAI 兼容的 LLM 网关。**一个进程、一个库、两个面**：业务�
 见 `python tools/verify_admin_port.py`。
 
 > **部署前必读**：
-> - [docs/DEPLOY-CHECKLIST.md](docs/DEPLOY-CHECKLIST.md) —— 上线待处理事项（含完成判据）
+> - [docs/checklists/部署上线.md](docs/checklists/部署上线.md) —— 上线待处理事项（含完成判据）
+> - [docs/checklists/改动自检.md](docs/checklists/改动自检.md) —— 提交前八条（命令 + 打勾）
 > - [docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md) —— 已知缺口：**哪些结论有证据、哪些没真跑过**
+> - [docs/adr/](docs/adr/README.md) —— **为什么这么选**（SQLite/Redis/管理面端口/SSE 透传/错误体/密钥缓存）
 >
 > 先跑自检，它会指出阻塞项（白名单/密钥/驱动/Redis 持久化/MySQL 表结构）：
 > ```bash

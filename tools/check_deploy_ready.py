@@ -4,7 +4,7 @@
     python tools/check_deploy_ready.py
 
 它是只读的：不建表、不改配置、不写数据库（唯一的写操作是从 env 文件读配置）。
-目的是把 [docs/DEPLOY-CHECKLIST.md](../docs/DEPLOY-CHECKLIST.md) 里能自动判定的项先过一遍，
+目的是把 [docs/checklists/部署上线.md](../docs/checklists/部署上线.md) 里能自动判定的项先过一遍，
 让你带着明确结论去做人工步骤，而不是连「驱动装没装」都要现场试。
 
 检查项与严重度：
@@ -602,7 +602,7 @@ def main() -> int:
         for _level, title, detail in warns:
             print(f"    - {title}：{detail}")
     if not blocks:
-        print("\n  自动检查全部通过。请继续人工步骤：docs/DEPLOY-CHECKLIST.md")
+        print("\n  自动检查全部通过。请继续人工步骤：docs/checklists/部署上线.md")
     print("=" * 72)
     return 1 if blocks else 0
 
