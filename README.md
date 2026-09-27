@@ -207,6 +207,22 @@ python tools/probe_upstream.py --base-url https://api.deepseek.com/v1 --api-key 
 | `GET /health` | 探活（数据库 + 限流后端） |
 | `GET /metrics` | Prometheus 文本指标（受白名单约束） |
 
+### 日志与请求标识（与调用方对齐）
+
+日志是**一行一个 JSON**：`ts / level / service / logger / message / trace_id`（`extra=` 传的键原样进来）。
+字段名与 erp-agent 侧刻意保持一致，两侧日志进同一套检索时不用写两套解析。
+
+请求标识（`trace_id`）走 `ContextVar`，请求进来时绑一次，该请求内所有日志行自动带上。
+**优先沿用调用方传来的 `X-Trace-Id`**（erp-agent 有它自己的标识），不合规才自己生成——
+校验规则见 `gateway/core/logging_setup.py::normalize_incoming`：这个值会落盘，
+允许任意字符串等于允许别人往日志里写换行和伪造行。最终值在响应头 `X-Trace-Id` 里回传。
+
+```bash
+# 拿一个标识，在两侧各查一次（同一次调用）
+sqlite3 var/gateway.db "SELECT trace_id, model_name, status, latency_ms FROM gw_request_log WHERE trace_id='<id>'"
+cd ../erp-agent && .venv/Scripts/python.exe tools/trace_chain.py --trace-id <id>
+```
+
 ## 核心能力与约束
 
 **SSE 原样透传**：下游拿到的字节永远是上游 `aiter_raw()` 的原始分片，适配器解析出的

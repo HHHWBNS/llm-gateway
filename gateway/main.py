@@ -47,6 +47,7 @@ from .api.routers import chat_router
 from .config import Settings, env_file_status, get_settings
 from .core.alerts_eval import evaluate_rules
 from .core.gateway import Gateway
+from .core.logging_setup import configure_logging, trace_context_middleware
 from .ratelimit import build_limiter
 from .store import Store
 from .store.common import day_start, utcnow
@@ -390,11 +391,9 @@ async def _bootstrap_admin(store: Store, settings: Settings) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings: Settings = app.state.settings
-    logging.basicConfig(
-        level=getattr(logging, settings.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-    )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    # 结构化 JSON 日志（手册 01 §1.5.2）：字段固定、trace_id 由 ContextVar 注入，
+    # 与 erp-agent 侧同名字段，两侧日志进同一套检索时不用写两套解析。
+    configure_logging(settings.log_level)
 
     env_state = env_file_status()
     if env_state["count"]:
@@ -519,6 +518,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         return await call_next(request)
+
+    @app.middleware("http")
+    async def trace_context(request: Request, call_next):
+        """给每个请求绑一个标识，并在响应头里回传（手册 02 §2.4.1 / ADR-0004 补偿控制）。
+
+        实现抽在 `core/logging_setup.py` 里（好测）；这里只负责注册。注册顺序在管理面守卫之后，
+        FastAPI 的中间件是**后注册的先执行**，所以它能覆盖到守卫返回的 404——
+        "有问题的请求恰好没标识"是排查时最气人的那件事。
+        """
+        return await trace_context_middleware(request, call_next)
 
     @app.get("/health", tags=["ops"], summary="探活（不需要密钥）")
     async def health(request: Request):
