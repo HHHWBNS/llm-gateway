@@ -14,6 +14,6 @@ from .config import Settings, get_settings
 
 # 与 erp-agent 的版本**对齐发布**：v1.0.0-rc.1 = 两个仓库同一个候选版（SemVer 预发布，05 §5.4.1）。
 # 正式发布时两边一起改成 1.0.0——版本号不一致会让"这次装的是哪一版"说不清。
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 __all__ = ["Settings", "__version__", "get_settings"]

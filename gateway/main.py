@@ -54,7 +54,12 @@ from .store.common import day_start, utcnow
 
 logger = logging.getLogger(__name__)
 
-__version__ = "1.0.0"
+# 版本号**只有一处真相源**：`gateway/__init__.py` 的 `__version__`。
+# 这里原先自己写死了一份 `__version__ = "1.0.0"`，于是 `/health` 报的版本
+# 和包版本会在发版时各走各的——2026-09-27 发 v1.0.1 的容器探活就实测到了：
+# 镜像里包版本是 1.0.1，`/health` 却还报 1.0.0（P14-3 探活发现并修）。
+# 回归测试：`tests/test_critical_paths.py::test_health_reports_the_package_version`。
+from . import __version__  # noqa: E402  （放在 logger 之后：可读性优先，导入顺序无副作用）
 
 # 只有管理面才提供的东西：管理 API 与 Prometheus 指标，
 # 以及 /docs 这类会**全文暴露**管理接口的文档页（放业务端口等于泄漏接口清单）。

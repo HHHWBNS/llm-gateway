@@ -229,6 +229,20 @@ async def ctx(tmp_path: Path):
 # --------------------------------------------------------------------------- #
 
 
+async def test_health_reports_the_package_version(ctx: Ctx) -> None:
+    """`/health` 报的版本必须等于包版本（版本号只有一处真相源）。
+
+    回归背景：`gateway/main.py` 曾自己写死一份 `__version__`，发 v1.0.1 时容器探活实测到
+    "镜像里是 1.0.1、`/health` 报 1.0.0"——发布出去的版本号对不上，是最难事后补救的一类错误。
+    """
+    import gateway
+
+    response = await ctx.client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["version"] == gateway.__version__
+
+
 async def test_missing_key_is_rejected_without_touching_upstream(ctx: Ctx) -> None:
     """没有密钥：401 且**一次上游都不许调**（鉴权必须在转发之前）。"""
     await ctx.seed()
