@@ -118,6 +118,18 @@ def test_configure_logging_quiets_chatty_third_parties() -> None:
     assert logging.getLogger("httpx").level == logging.WARNING
 
 
+def test_configure_logging_takes_over_uvicorn_loggers() -> None:
+    """uvicorn 自带 handler 且 propagate=False，不管它就会出现「JSON + 纯文本」混排（实测过）。"""
+    uvicorn_logger = logging.getLogger("uvicorn.error")
+    uvicorn_logger.handlers = [logging.NullHandler()]
+    uvicorn_logger.propagate = False
+
+    configure_logging("INFO")
+
+    assert uvicorn_logger.handlers == []
+    assert uvicorn_logger.propagate is True
+
+
 def test_trace_header_name_is_the_contract() -> None:
     """两侧约定就是这一个头名；改它等于同时改两个仓库，必须显式。"""
     assert TRACE_HEADER == "X-Trace-Id"

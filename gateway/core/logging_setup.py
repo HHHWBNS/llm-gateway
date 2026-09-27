@@ -137,6 +137,14 @@ def configure_logging(level: str = "INFO", *, service: str = "llm-gateway") -> N
     handler.setFormatter(JsonFormatter(service=service))
     root.addHandler(handler)
     root.setLevel(getattr(logging, str(level).upper(), logging.INFO))
+    # uvicorn 自带 handler 且 `propagate=False`：它的启动行会绕过上面的 JSON 格式化器——
+    # 容器里就会看到「JSON 日志 + 纯文本启动行」混排（P13-19 起容器实测到的）。
+    # 把它的 handler 摘掉、改成向上传播，这样**所有**日志走同一条格式化路径。
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uvicorn_logger = logging.getLogger(name)
+        for existing in list(uvicorn_logger.handlers):
+            uvicorn_logger.removeHandler(existing)
+        uvicorn_logger.propagate = True
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
