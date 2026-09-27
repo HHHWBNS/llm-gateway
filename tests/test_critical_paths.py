@@ -240,18 +240,36 @@ async def test_missing_key_is_rejected_without_touching_upstream(ctx: Ctx) -> No
     assert ctx.upstream.calls == []
 
 
-async def test_missing_key_body_is_not_openai_shaped(ctx: Ctx) -> None:
-    """现状记录：缺密钥走的是 FastAPI 的 `HTTPException`，所以错误体是 `{"detail": ...}`，
-    与本模块承诺的 OpenAI 兼容形状（`error.code`）不一致；其余鉴权分支都是 OpenAI 形状。
+async def test_missing_key_body_is_openai_shaped(ctx: Ctx) -> None:
+    """缺密钥也必须是 OpenAI 兼容形状（ADR-0006）。
 
-    **这条测试是"如实记录现状"**，不是认可：等决定统一形状后它会失败，那时再改代码与这条断言。
-    已在 erp-agent 的 `docs/待办与待决清单.md` §七.26 登记。
+    这条此前是"如实记录现状"的反向断言（那时它返回 `{"detail": ...}`）；
+    P14-4 统一后改成正向断言——客户端 SDK 只认 `error.code` / `error.message`。
     """
     await ctx.seed()
 
     body = (await ctx.chat(secret=None)).json()
 
-    assert "detail" in body and "error" not in body
+    assert "detail" not in body
+    assert body["error"]["code"] == "missing_api_key"
+    assert body["error"]["type"] == "authentication_error"
+    assert body["error"]["message"], "文案要给到人看，别只有 code"
+
+
+async def test_oversized_body_is_rejected_in_openai_shape(ctx: Ctx) -> None:
+    """请求体过大（413）同样走统一形状——别再让某一条路径"漏出去"。"""
+    await ctx.seed()
+    limit = ctx.gw.settings.max_request_bytes
+
+    response = await ctx.client.post(
+        "/v1/chat/completions",
+        content=b"x" * (limit + 1),
+        headers={"authorization": f"Bearer {SECRET}", "content-type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "request_too_large"
+    assert ctx.upstream.calls == [], "超大请求体在读体阶段就被挡下，不转发"
 
 
 async def test_invalid_key_is_rejected_and_audited(ctx: Ctx) -> None:

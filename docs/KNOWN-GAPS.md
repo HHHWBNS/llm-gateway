@@ -31,7 +31,8 @@
 ## G20 · 关键路径单测抓到的两件事（2026-09-27，P13-20）
 
 补「鉴权 / 配额 / 故障转移 / SSE 透传」四条路径的单测时（`tests/test_critical_paths.py`，25 项），
-暴露了两处真问题——一处是**会造成线上卡死的 bug**，一处是**契约不一致**：
+暴露了两处真问题——一处是**会造成线上卡死的 bug**，一处是**契约不一致**。**两处都已修**
+（前者 P13-20 当场修，后者 P14-4 在 v1.0.1 冻结前统一）：
 
 ### 20.1 `synthesize_usage` 开启时 SSE 流永不结束（已修）
 
@@ -50,15 +51,25 @@
 **教训**：这一类"流里还能不能再吐一个"的状态机缺陷，靠读代码很难发现——
 必须有一条**真的把流读完**的测试；只断言"首个分片对得上"的测试会放过它。
 
-### 20.2 缺密钥时的错误体不是 OpenAI 形状（待统一，未修）
+### 20.2 缺密钥 / 请求体过大时的错误体形状 ✅ 已统一（2026-09-27，P14-4）
 
-`/v1/chat/completions` 在**缺少密钥**时走的是 `HTTPException`，因此返回 `{"detail": ...}`；
-而其余鉴权分支（无效 / 禁用 / 过期）与所有上游错误走的是 OpenAI 兼容形状 `{"error": {"code": ...}}`。
-模块文档承诺的是后者，客户端 SDK 也只认后者——**第一类错误会让 SDK 取不到 `error.message`**。
+**原状**：`/v1/chat/completions` 在**缺少密钥**时走 `HTTPException`，返回 `{"detail": ...}`；
+**请求体超过上限**（413）同样。而其余鉴权分支（无效 / 禁用 / 过期）与所有上游错误走的是
+OpenAI 兼容形状 `{"error": {"code": ...}}`——模块文档承诺后者，客户端 SDK 也只认后者，
+于是那两条路径上 SDK 取不到 `error.message`（状态码对、文案空，是最难查的一类问题）。
 
-**现状**：`tests/test_critical_paths.py::test_missing_key_body_is_not_openai_shaped` 如实记录现状
-（测试名直说它不是期望行为）；同一条也登记在 erp-agent 的 `docs/待办与待决清单.md` §七.26。
-统一形状属于**对外契约变更**（要同批改文档、SDK 示例与 erp-agent 侧的错误解析），故留给下一次改动。
+**现状（已修）**：两处都改成走 `_error_response`：
+
+- 缺少密钥 → `401` + `error.code = missing_api_key`，**保留** `WWW-Authenticate: Bearer`；
+- 请求体过大 → `413` + `error.code = request_too_large`（新增 `PayloadTooLarge` 异常，在端点里翻译）。
+
+**测试**：`tests/test_critical_paths.py` 里两条正向断言
+（`test_missing_key_body_is_openai_shaped` / `test_oversized_body_is_rejected_in_openai_shape`）——
+其中缺密钥那条此前是"如实记录现状"的反向断言，P14-4 一并改成正向，防止形状再次漂移。
+决策与理由见 [ADR-0006](./adr/0006-错误体形状以-openai-兼容为准.md)。
+
+**教训**：同一面上混两种错误形状，只有"**逐条路径都断言形状**"的测试才抓得到；
+只测 200 路径、或只测"状态码对不对"的测试，会漏掉这类契约不一致。
 
 ---
 
