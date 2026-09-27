@@ -6,6 +6,9 @@
 - 唯一例外是可选追加的 `gateway_usage` 事件（仅在供应商显式开启时），
   它追加在流末尾，已有字节序列不变；
 - 错误体是 OpenAI 兼容形状，客户端 SDK 能直接取 `error.message`。
+  **这条没有例外**（2026-09-27 P14-4 统一）：缺密钥（`missing_api_key`）与请求体过大
+  （`request_too_large`）此前走 FastAPI 的 `HTTPException`、返回 `{"detail": ...}`，
+  与其余错误形状不一致；现在全部经 `_error_response`（决策见 docs/adr/0006）。
 
 明确不做：不把网关自身的状态塞进 SSE 流（不写 `: gateway ...` 注释帧），
 因为任何额外帧都可能让严格解析的客户端出错。
@@ -20,7 +23,7 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ...config import Settings, get_settings
@@ -79,12 +82,19 @@ def extract_secret(authorization: str | None, x_api_key: str | None) -> str | No
     return None
 
 
+class PayloadTooLarge(Exception):
+    """请求体超过上限。**不是 HTTPException**：对外错误一律 OpenAI 兼容形状（ADR-0006），
+    由端点把它翻译成 `_error_response(..., code="request_too_large")`。"""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"请求体超过上限 {limit} 字节")
+        self.limit = limit
+
+
 async def _read_json(request: Request, settings: Settings) -> Any:
     body = await request.body()
     if len(body) > settings.max_request_bytes:
-        raise HTTPException(
-            status_code=413, detail=f"请求体超过上限 {settings.max_request_bytes} 字节"
-        )
+        raise PayloadTooLarge(settings.max_request_bytes)
     if not body:
         return None
     try:
@@ -108,9 +118,12 @@ async def chat_completions(
     # ---- 1. 密钥鉴权 ---------------------------------------------------- #
     secret = extract_secret(authorization, x_api_key)
     if not secret:
-        raise HTTPException(
+        return _error_response(
+            "缺少 API Key：请用 `Authorization: Bearer <key>` 或 `x-api-key: <key>`",
             status_code=401,
-            detail="缺少 API Key：请用 `Authorization: Bearer <key>` 或 `x-api-key: <key>`",
+            code="missing_api_key",
+            error_type="authentication_error",
+            # 保留标准挑战头：HTTP 语义上"没带凭据"就该有它，SDK 也据此决定是否提示登录
             headers={"WWW-Authenticate": "Bearer"},
         )
     api_key = await resolve_api_key(request, secret)
@@ -140,7 +153,15 @@ async def chat_completions(
         )
 
     # ---- 2. 请求体校验 -------------------------------------------------- #
-    payload = await _read_json(request, settings)
+    try:
+        payload = await _read_json(request, settings)
+    except PayloadTooLarge as exc:
+        return _error_response(
+            str(exc),
+            status_code=413,
+            code="request_too_large",
+            error_type="invalid_request_error",
+        )
     if not isinstance(payload, dict):
         return _error_response(
             "请求体必须是 JSON 对象",

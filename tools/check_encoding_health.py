@@ -22,7 +22,12 @@ except Exception:  # noqa: BLE001
 # 应含中文的文件（文档、含中文注释的源码、示例配置）
 MUST_HAVE_CHINESE = [
     "README.md",
-    "docs/DEPLOY-CHECKLIST.md",
+    "docs/checklists/部署上线.md",
+    "docs/checklists/改动自检.md",
+    "docs/checklists/README.md",
+    "docs/adr/README.md",
+    "docs/adr/0001-数据层默认-sqlite-可切-mysql.md",
+    "docs/adr/0005-sse-原样透传契约.md",
     "docs/KNOWN-GAPS.md",
     ".env.example",
     "gateway/core/sse.py",

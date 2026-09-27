@@ -27,8 +27,10 @@ OpenAI 兼容的 LLM 网关。**一个进程、一个库、两个面**：业务�
 见 `python tools/verify_admin_port.py`。
 
 > **部署前必读**：
-> - [docs/DEPLOY-CHECKLIST.md](docs/DEPLOY-CHECKLIST.md) —— 上线待处理事项（含完成判据）
+> - [docs/checklists/部署上线.md](docs/checklists/部署上线.md) —— 上线待处理事项（含完成判据）
+> - [docs/checklists/改动自检.md](docs/checklists/改动自检.md) —— 提交前八条（命令 + 打勾）
 > - [docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md) —— 已知缺口：**哪些结论有证据、哪些没真跑过**
+> - [docs/adr/](docs/adr/README.md) —— **为什么这么选**（SQLite/Redis/管理面端口/SSE 透传/错误体/密钥缓存）
 >
 > 先跑自检，它会指出阻塞项（白名单/密钥/驱动/Redis 持久化/MySQL 表结构）：
 > ```bash
@@ -375,7 +377,13 @@ python tools/mysql_app_user.py --write-env .env
 python tools/mysql_cleanup.py --apply
 
 # 单测：限流（真实 Redis 滑窗 + 内存降级 + 并发原子性）+ 旁路指标与告警取值契约
+#       + 关键路径（鉴权 / 配额 / 故障转移 / SSE 原样透传，P13-20）
 python -m pytest tests/ -q
+
+# 关键路径想看覆盖率（本仓没有独立 venv，借 erp-agent 的）：
+#   ..\erp-agent\.venv\Scripts\python.exe -m pytest tests/ -q --cov=gateway --cov-report=term
+# 现状（2026-09-27，全仓 58%）：chat_router 65%｜core/gateway 80%｜core/router 78%｜core/sse 80%｜
+#   memory_limiter 92%（管理面路由未覆盖，是把 TOTAL 拉低的主因）
 
 # 控制台
 cd web && node_modules/.bin/vue-tsc --noEmit && node_modules/.bin/vite build
