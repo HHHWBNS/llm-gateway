@@ -1,0 +1,71 @@
+# 单机一键拉起（手册 01 §1.5.1）。与 erp-agent 的 compose **同一套形态约定**：
+#
+#   · 端口只在回环上暴露，端口号可配（本机 8001 常常被开发中的网关占着）；
+#   · 运行期数据落命名卷，容器重建不丢；
+#   · 健康检查用 python 自己探（slim 镜像里没有 curl）；
+#   · 密钥只从宿主机 .env 注入，绝不进镜像。
+#
+# 与手册三容器形态的已备案差异：本项目数据层用 SQLite 单文件（默认 GW_DB_BACKEND=sqlite），
+# 所以这里**不起 db 容器**；要上 MySQL 就把 GW_DB_BACKEND/GW_MYSQL_* 换成真实库（见 .env.example）。
+#
+# 启动：docker compose up -d --build
+# 探活：curl -s http://127.0.0.1:8001/health
+
+services:
+  gateway:
+    build:
+      context: .
+      # 基础镜像可用 .env / 环境变量覆盖：HTTPS 出口被拦的环境要换成可用的镜像源
+      # （本机实测 docker.m.daocloud.io/library/python:3.11-slim 可用）
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim}
+    image: llm-gateway:local
+    env_file:
+      # 网关的配置全部来自环境变量与 .env（gateway/envfile.py 会读 WORKDIR 下的 .env）。
+      # 文件不存在时 compose 会报错——这是**故意的**：没有密钥的网关起来也没用，
+      # 与其静默用默认值，不如让人先按 .env.example 准备好。
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - GW_HOST=0.0.0.0
+      - GW_PORT=8001
+      # ⚠️ 下面两个用**别的变量名**做插值（GATEWAY_*），不是笔误：
+      # compose 会拿同目录的 `.env` 做**变量插值**，而那份 `.env` 是开发机的
+      # （GW_DB_BACKEND=mysql、GW_ADMIN_PORT=8101）。若这里写 `${GW_DB_BACKEND:-sqlite}`，
+      # 容器就会去连一个根本没起的 MySQL，`/health` 直接红——而配置文件看起来"没毛病"。
+      # 数据层：容器里默认 SQLite 单文件 + 命名卷（与手册三容器形态的差异见文件头）
+      - GW_DB_BACKEND=${GATEWAY_DB_BACKEND:-sqlite}
+      - GW_SQLITE_PATH=/srv/gateway/var/gateway.db
+      # 管理面与业务面同端口（反代按路径隔离）。要独立监听就设 GATEWAY_ADMIN_PORT，
+      # 但注意：**同一个 app 被两个监听器共享**，容器里两个端口都得映射出去。
+      - GW_ADMIN_PORT=${GATEWAY_ADMIN_PORT:-0}
+      # 限流后端：容器里默认走**内存限流**（ADR-0005 的降级路）。开发机 `.env` 里
+      # GW_REDIS_ENABLED=true 指的是宿主机那个 Redis，容器里 127.0.0.1 是自己，连不上只会降级。
+      # 要多副本共享限流，就起一个 redis 服务并把 GATEWAY_REDIS_ENABLED=true + 真实 GW_REDIS_URL 传进来。
+      - GW_REDIS_ENABLED=${GATEWAY_REDIS_ENABLED:-false}
+    volumes:
+      - gateway-data:/srv/gateway/var
+    ports:
+      # 只在回环上暴露：外部流量经反代收口。端口可配（GW_PORT_HOST）——
+      # 本机 8001 常被开发中的网关占着，别为了起容器把别人的进程踢掉。
+      - "127.0.0.1:${GW_PORT_HOST:-8001}:8001"
+    restart: unless-stopped
+    healthcheck:
+      # slim 镜像里没有 curl，用 python 自己探（/health 会顺带查数据库与限流后端）
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=8).read()\"",
+        ]
+      interval: 30s
+      timeout: 12s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          # 网关是纯转发 + 旁路统计，不需要大内存；给个上限避免它把宿主吃干
+          memory: 1G
+
+volumes:
+  gateway-data:

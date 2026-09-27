@@ -1,0 +1,28 @@
+# 进镜像的东西越少越好：镜像里不该有密钥、开发工具、测试与夹具。
+# 与 erp-agent 的 .dockerignore 同一套理由（那里踩过：.env 差点被打进层里）。
+
+# 密钥与本地配置：绝不进镜像（运行期由 compose 的 env_file / environment 注入）
+.env
+.env.*
+!.env.example
+
+# 虚拟环境与缓存（平台/路径都不匹配，且几百 MB）
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 运行期数据：数据库、审计、日志——由命名卷挂载，不进镜像
+var/
+
+# 开发期资产：测试、一次性工具、前端源码（管理端产物另行构建/挂载）
+tests/
+tools/
+scripts/
+web/
+docs/
+
+# 版本控制与编辑器
+.git/
+.gitignore
+*.md

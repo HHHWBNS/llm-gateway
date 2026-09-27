@@ -134,6 +134,27 @@ cd web && node_modules/.bin/vite --host 127.0.0.1 --port 5175     # 控制台
 > 首次启动会创建超级管理员，**初始密码只在启动日志里输出一次**，登录后请立即修改。
 > 想自己定密码就设 `GW_BOOTSTRAP_ADMIN_PASSWORD`。
 
+### 3.1 容器方式（Docker / 手册 01 §1.5.1）
+
+```bash
+docker compose config            # 先做语法与插值检查（不需要守护进程）
+docker compose up -d --build     # 起网关（SQLite + 命名卷；端口默认 8001）
+curl -s http://127.0.0.1:8001/health
+```
+
+- **基础镜像可换源**：`PYTHON_IMAGE` 构建参数（本机实测 `docker.m.daocloud.io/library/python:3.11-slim`；
+  HTTPS 出口被拦的环境必须换，否则拉不到 Docker Hub）。
+- **端口在回环上、可配**：`GW_PORT_HOST`（宿主侧）——8001 常被开发中的网关占着，别为起容器踢掉别人的进程。
+- **数据落命名卷** `gateway-data`（容器重建不丢）；容器里默认 `GW_DB_BACKEND=sqlite`。
+- **配置只从环境变量与挂载的 `.env` 来**：密钥不进镜像（`.dockerignore` 已排除 `.env`）。
+- ⚠️ **compose 会拿同目录 `.env` 做变量插值**：所以容器专用的开关用 `GATEWAY_*` 前缀
+  （`GATEWAY_DB_BACKEND` / `GATEWAY_ADMIN_PORT` / `GATEWAY_REDIS_ENABLED`），
+  免得开发机 `.env` 里的 MySQL、Redis、管理端口被悄悄带进容器——那种错在配置里看不出来，
+  只会表现为 `/health` 红。
+- 容器日志与进程方式**同一套 JSON 格式**（`ts/level/service/logger/message/trace_id`），
+  包括 uvicorn 自己的启动行（`configure_logging` 会接管它的 logger）。
+  唯一例外：lifespan 之前的第一行 `Waiting for application startup.` 仍是纯文本。
+
 ### 4. 建库（生产 MySQL）
 
 ```bash
@@ -206,6 +227,22 @@ python tools/probe_upstream.py --base-url https://api.deepseek.com/v1 --api-key 
 |---|---|
 | `GET /health` | 探活（数据库 + 限流后端） |
 | `GET /metrics` | Prometheus 文本指标（受白名单约束） |
+
+### 日志与请求标识（与调用方对齐）
+
+日志是**一行一个 JSON**：`ts / level / service / logger / message / trace_id`（`extra=` 传的键原样进来）。
+字段名与 erp-agent 侧刻意保持一致，两侧日志进同一套检索时不用写两套解析。
+
+请求标识（`trace_id`）走 `ContextVar`，请求进来时绑一次，该请求内所有日志行自动带上。
+**优先沿用调用方传来的 `X-Trace-Id`**（erp-agent 有它自己的标识），不合规才自己生成——
+校验规则见 `gateway/core/logging_setup.py::normalize_incoming`：这个值会落盘，
+允许任意字符串等于允许别人往日志里写换行和伪造行。最终值在响应头 `X-Trace-Id` 里回传。
+
+```bash
+# 拿一个标识，在两侧各查一次（同一次调用）
+sqlite3 var/gateway.db "SELECT trace_id, model_name, status, latency_ms FROM gw_request_log WHERE trace_id='<id>'"
+cd ../erp-agent && .venv/Scripts/python.exe tools/trace_chain.py --trace-id <id>
+```
 
 ## 核心能力与约束
 

@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -24,6 +25,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ...config import Settings, get_settings
 from ...core.gateway import GatewayError, RequestContext, StreamResult
+from ...core.logging_setup import current_trace_id
 from ...store.keys import ApiKey
 from ...store.logs import RequestLog, STATUS_AUTH_ERROR
 from ..deps import gateway_of, resolve_api_key, store_of
@@ -170,6 +172,9 @@ async def chat_completions(
         messages=messages,
         payload=payload,
         api_key=api_key,
+        # 标识由 `main.trace_context` 中间件统一绑定（优先沿用调用方传来的 `X-Trace-Id`），
+        # 这里取同一个值，保证"响应头 / 日志 / gw_request_log / 审计"四处完全一致。
+        trace_id=current_trace_id() or uuid.uuid4().hex,
         client_ip=_client_ip(request),
         user_agent=request.headers.get("user-agent"),
         request_id=x_request_id,
