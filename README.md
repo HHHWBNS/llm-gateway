@@ -375,7 +375,13 @@ python tools/mysql_app_user.py --write-env .env
 python tools/mysql_cleanup.py --apply
 
 # 单测：限流（真实 Redis 滑窗 + 内存降级 + 并发原子性）+ 旁路指标与告警取值契约
+#       + 关键路径（鉴权 / 配额 / 故障转移 / SSE 原样透传，P13-20）
 python -m pytest tests/ -q
+
+# 关键路径想看覆盖率（本仓没有独立 venv，借 erp-agent 的）：
+#   ..\erp-agent\.venv\Scripts\python.exe -m pytest tests/ -q --cov=gateway --cov-report=term
+# 现状（2026-09-27，全仓 58%）：chat_router 65%｜core/gateway 80%｜core/router 78%｜core/sse 80%｜
+#   memory_limiter 92%（管理面路由未覆盖，是把 TOTAL 拉低的主因）
 
 # 控制台
 cd web && node_modules/.bin/vue-tsc --noEmit && node_modules/.bin/vite build

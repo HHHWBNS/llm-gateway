@@ -233,7 +233,16 @@ class UpstreamStream:
         return chunk or b""
 
     async def _finish_stream(self) -> None:
-        """上游正常结束：先算指标，再决定是否追加 usage 事件。"""
+        """上游正常结束：先算指标，再决定是否追加 usage 事件。
+
+        **必须幂等**（`_finalized` 早退）。原因：`__anext__` 在「上游迭代器耗尽」时调用它，
+        而尾部还有一个追加事件要返回，于是下一次 `__anext__` 会再次撞上 `StopAsyncIteration`
+        并**第二次**走到这里——如果不早退，`_tail` 会被反复重新赋值，
+        客户端就永远读不到流结束（P13-20 的关键路径测试抓到的真 bug：开 `synthesize_usage`
+        的供应商会让 SSE 流无限循环）。
+        """
+        if self._finalized:
+            return
         self._completed = True
         metrics = self._collector.finish()
         metrics.duration_ms = int((time.monotonic() - self._started) * 1000)

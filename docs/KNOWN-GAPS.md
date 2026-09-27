@@ -7,6 +7,40 @@
 
 ---
 
+## G20 · 关键路径单测抓到的两件事（2026-09-27，P13-20）
+
+补「鉴权 / 配额 / 故障转移 / SSE 透传」四条路径的单测时（`tests/test_critical_paths.py`，25 项），
+暴露了两处真问题——一处是**会造成线上卡死的 bug**，一处是**契约不一致**：
+
+### 20.1 `synthesize_usage` 开启时 SSE 流永不结束（已修）
+
+**症状**：供应商开了 `extra.synthesize_usage=true` 时，客户端会一直读到重复的 usage 事件，
+流永不结束（请求挂住、连接不释放、并发槽也占着不还）。
+
+**根因**：`UpstreamStream.__anext__` 在上游迭代器耗尽时调用 `_finish_stream()`；
+该方法把追加事件写进 `self._tail`，于是这一次返回的是追加事件。下一次 `__anext__` 又撞上
+`StopAsyncIteration` → **第二次**调用 `_finish_stream()` → 因为没有幂等保护，`_tail` 被**重新赋值**，
+于是永远还有"下一个"事件。
+
+**修法**：`_finish_stream()` 里加 `if self._finalized: return`（幂等）。
+`tests/test_critical_paths.py::test_usage_tail_is_appended_after_the_original_bytes` 钉住：
+追加事件只出现一次、且原字节是它的前缀。**修前这条测试会挂死**（不是失败，是永远读不完）。
+
+**教训**：这一类"流里还能不能再吐一个"的状态机缺陷，靠读代码很难发现——
+必须有一条**真的把流读完**的测试；只断言"首个分片对得上"的测试会放过它。
+
+### 20.2 缺密钥时的错误体不是 OpenAI 形状（待统一，未修）
+
+`/v1/chat/completions` 在**缺少密钥**时走的是 `HTTPException`，因此返回 `{"detail": ...}`；
+而其余鉴权分支（无效 / 禁用 / 过期）与所有上游错误走的是 OpenAI 兼容形状 `{"error": {"code": ...}}`。
+模块文档承诺的是后者，客户端 SDK 也只认后者——**第一类错误会让 SDK 取不到 `error.message`**。
+
+**现状**：`tests/test_critical_paths.py::test_missing_key_body_is_not_openai_shaped` 如实记录现状
+（测试名直说它不是期望行为）；同一条也登记在 erp-agent 的 `docs/待办与待决清单.md` §七.26。
+统一形状属于**对外契约变更**（要同批改文档、SDK 示例与 erp-agent 侧的错误解析），故留给下一次改动。
+
+---
+
 ## 架构现状（先说清楚，后面几条缺口都建立在这个形态上）
 
 ```
