@@ -24,6 +24,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -163,6 +164,7 @@ class Ctx:
         expires_at: str | None = None,
         supports_stream: bool = True,
         provider_extra: dict | None = None,
+        provider_name: str | None = None,
     ) -> int:
         """建一个密钥 + 若干供应商/模型（按 hosts 顺序给递增 priority，保证首选确定）。"""
         key_id = await self.store.keys.create_with_hash(
@@ -179,7 +181,7 @@ class Ctx:
         )
         for index, host in enumerate(hosts):
             provider_id = await self.store.providers.create(
-                name=f"prov-{host}",
+                name=provider_name or f"prov-{host}",
                 plugin="openai",
                 base_url=f"https://{host}/v1",
                 api_key="up-key",
@@ -370,6 +372,21 @@ async def test_valid_key_passes_and_carries_trace_and_attempt_headers(ctx: Ctx) 
     assert response.headers["x-gateway-attempts"] == "1"
     rows = await ctx.logs()
     assert rows[-1]["status"] == "ok" and rows[-1]["total_tokens"] == 10
+
+
+async def test_non_ascii_provider_name_is_percent_encoded_in_headers(ctx: Ctx) -> None:
+    """中文供应商名不能把响应头编码弄崩（真实上游「阿里百炼」曾因此 500）。"""
+    await ctx.seed(provider_name="阿里百炼")
+
+    response = await ctx.chat()
+
+    assert response.status_code == 200
+    assert unquote(response.headers["x-gateway-provider"]) == "阿里百炼"
+
+    streamed = await ctx.chat(stream=True)
+
+    assert streamed.status_code == 200
+    assert unquote(streamed.headers["x-gateway-provider"]) == "阿里百炼"
 
 
 # --------------------------------------------------------------------------- #
@@ -716,6 +733,28 @@ def test_thinking_switch_fields_are_forwarded_to_upstream() -> None:
     assert body["enable_thinking"] is False
     assert body["thinking"] == {"type": "disabled"}
     assert "unknown_field" not in body
+
+
+def test_thinking_fields_are_normalized_by_upstream_model() -> None:
+    """对外别名与上游模型不同族时，思考开关要翻成上游认识的字段。"""
+    from gateway.adapters.openai_adapter import OpenAIAdapter
+
+    adapter = OpenAIAdapter()
+    base = {"messages": [{"role": "user", "content": "hi"}]}
+
+    # 对外 qwen3.8-max（调用方发 enable_thinking）→ 上游 glm-5.4：GLM-5 不能关闭思考，丢弃
+    body = adapter.build_body({**base, "enable_thinking": False}, "glm-5.4", True, {})
+    assert "enable_thinking" not in body
+    assert "thinking" not in body
+
+    body = adapter.build_body({**base, "enable_thinking": True}, "glm-5.4", True, {})
+    assert "enable_thinking" not in body
+    assert body["thinking"] == {"type": "enabled"}
+
+    # 反向：调用方按 GLM 发 thinking.type → 上游 qwen3 需要布尔 enable_thinking
+    body = adapter.build_body({**base, "thinking": {"type": "disabled"}}, "qwen3-32b", True, {})
+    assert body["enable_thinking"] is False
+    assert "thinking" not in body
 
 
 async def test_stream_finishes_releases_provider_slot_and_records_provider(ctx: Ctx) -> None:

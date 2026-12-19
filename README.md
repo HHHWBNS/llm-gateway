@@ -285,6 +285,11 @@ reasoning / json / vision），结论分三态 `supported` / `unsupported` / `un
 `gw_model.capabilities_json`；结果不覆盖上游健康状态 ——「服务活着」不等于「模型具备某项能力」。
 其中 `tools` 即「能否用于强制函数调用（`tool_choice`）」，与旧字段 `supportsTools` 同步。
 
+**思考开关适配**：调用方按对外模型名注入的 `enable_thinking` / `thinking` 会按**上游真实模型族**
+重新归一（Qwen3 系 → 布尔 `enable_thinking`，GLM 系 → `thinking.type`；GLM-5 不允许关闭思考时
+丢弃关闭字段），避免对外别名映射到另一家上游后因参数不认识而 400。
+响应头里的中文供应商名按 UTF-8 百分号编码（HTTP 头只允许 latin-1），否则 Starlette 会直接 500。
+
 ## 目录结构
 
 ```

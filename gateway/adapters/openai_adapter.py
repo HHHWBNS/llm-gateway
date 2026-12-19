@@ -7,6 +7,7 @@ Moonshot、通义、vLLM、one-api、new-api 等。差异用子类覆写默认�
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -36,6 +37,45 @@ _PASSTHROUGH_KEYS = (
     "logprobs",
     "top_logprobs",
 )
+
+_QWEN3_MODEL = re.compile(r"qwen3|qwen-3")
+_GLM_MODEL = re.compile(r"glm-(4\.[5-9]|5)")
+_GLM5_MODEL = re.compile(r"glm-5")
+
+
+def _normalize_thinking_fields(body: dict[str, Any], upstream_model: str) -> None:
+    """按上游**真实模型族**归一思考开关字段。
+
+    调用方（如 agent-backend-ts）按自己配置的对外模型名注入参数，而网关的对外名
+    可以映射到另一家上游（例如对外 `qwen3.8-max` → 上游 `glm-5.4`）。如果原样透传，
+    上游会因字段不认识或取值受限直接 400：
+
+    - Qwen3 系只认布尔 `enable_thinking`：把 `thinking.type` 翻成布尔；
+    - GLM 系只认 `thinking.type`：把 `enable_thinking` 翻过去；
+      GLM-5 目前不允许关闭思考，带关闭语义的字段直接丢弃（走默认开启）；
+    - 其它模型保持原样透传，不做猜测。
+    """
+    model = (upstream_model or "").lower()
+    if _QWEN3_MODEL.search(model):
+        thinking = body.get("thinking")
+        if isinstance(thinking, dict):
+            kind = str(thinking.get("type") or "").lower()
+            if "enable_thinking" not in body and kind in ("enabled", "disabled"):
+                body["enable_thinking"] = kind == "enabled"
+            body.pop("thinking", None)
+        return
+    if _GLM_MODEL.search(model):
+        if "enable_thinking" in body:
+            enabled = bool(body.pop("enable_thinking"))
+            body["thinking"] = {"type": "enabled"} if enabled else {"type": "disabled"}
+        if _GLM5_MODEL.search(model):
+            thinking = body.get("thinking")
+            if isinstance(thinking, dict) and str(thinking.get("type") or "").lower() in (
+                "disabled",
+                "none",
+            ):
+                body.pop("thinking", None)
+        return
 
 
 class OpenAIAdapter:
@@ -90,6 +130,7 @@ class OpenAIAdapter:
         # 插件级默认值（不覆盖客户端显式传入的）
         for key, value in (extra.get("default_body") or {}).items():
             body.setdefault(key, value)
+        _normalize_thinking_fields(body, upstream_model)
         return body
 
     def prepare_chat(
