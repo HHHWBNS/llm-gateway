@@ -22,6 +22,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -44,6 +45,21 @@ from .router import Router, classify_error
 from .sse import UpstreamStream
 
 logger = logging.getLogger(__name__)
+
+
+def _header_text(value: str) -> str:
+    """把任意文本变成合法的 HTTP 头值。
+
+    HTTP 头只能直接携带 latin-1（Starlette 编码失败会直接 500）。供应商/模型名
+    允许中文，这时按 UTF-8 做百分号编码（调用方用 unquote 还原），并去掉控制字符
+    防止头注入。
+    """
+    text = "".join(ch for ch in str(value) if ord(ch) >= 32 and ord(ch) != 127)
+    try:
+        text.encode("latin-1")
+        return text
+    except UnicodeEncodeError:
+        return quote(text, safe="")
 
 
 class GatewayError(Exception):
@@ -419,8 +435,8 @@ class Gateway:
                             self._metrics.total_streams += 1
                             base_headers = {
                                 "X-Trace-Id": ctx.trace_id,
-                                "X-Gateway-Model": target.model_name,
-                                "X-Gateway-Provider": target.provider_name,
+                                "X-Gateway-Model": _header_text(target.model_name),
+                                "X-Gateway-Provider": _header_text(target.provider_name),
                                 "X-Gateway-Attempts": str(attempts),
                             }
                             return StreamResult(
@@ -697,7 +713,7 @@ class Gateway:
             ) from exc
         headers = {
             "X-Trace-Id": ctx.trace_id,
-            "X-Gateway-Provider": target.provider_name,
+            "X-Gateway-Provider": _header_text(target.provider_name),
         }
         for header in ("x-request-id", "openai-processing-ms"):
             if header in response.headers:
