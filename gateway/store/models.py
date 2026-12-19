@@ -102,6 +102,8 @@ class ModelView:
     supports_tools: bool | None = None
     tools_probe_at: str | None = None
     tools_probe_error: str | None = None
+    # 完整能力探测（chat/stream/tools/tools_auto/reasoning/json/vision），None=从未探测
+    capabilities: dict[str, Any] | None = None
 
 
 PROVIDER_COLUMNS = (
@@ -118,7 +120,7 @@ def _provider_from_row(row: dict[str, Any]) -> Provider:
         base_url=row["base_url"],
         api_key=row.get("api_key_enc"),
         extra=load_json(row.get("extra_json"), {}) or {},
-        timeout_ms=int(row.get("timeout_ms") or 60000),
+        timeout_ms=int(row.get("timeout_ms") or 300000),
         connect_ms=int(row.get("connect_ms") or 10000),
         max_conns=int(row.get("max_conns") or 64),
         enabled=bool(row.get("enabled")),
@@ -165,7 +167,7 @@ class ProviderStore:
         base_url: str,
         api_key: str | None,
         extra: dict[str, Any] | None = None,
-        timeout_ms: int = 60000,
+        timeout_ms: int = 300000,
         connect_ms: int = 10000,
         max_conns: int = 64,
         enabled: bool = True,
@@ -248,7 +250,7 @@ MODEL_SELECT = """
 SELECT m.id, m.provider_id, m.model_name, m.upstream_model, m.weight, m.priority, m.enabled,
        m.supports_stream, m.max_tokens_cap, m.context_window, m.unit, m.price_in, m.price_out,
        m.price_currency, m.health_state, m.health_at, m.p95_ttft_ms, m.last_error,
-       m.supports_tools, m.tools_probe_at, m.tools_probe_error,
+       m.supports_tools, m.tools_probe_at, m.tools_probe_error, m.capabilities_json,
        m.created_at, m.updated_at,
        p.name AS provider_name, p.enabled AS provider_enabled, p.plugin AS plugin
 FROM gw_model m
@@ -285,6 +287,7 @@ def _model_view(row: dict[str, Any]) -> ModelView:
         supports_tools=None if raw_tools is None else bool(raw_tools),
         tools_probe_at=as_text(row.get("tools_probe_at")),
         tools_probe_error=row.get("tools_probe_error"),
+        capabilities=load_json(row.get("capabilities_json"), None),
     )
 
 
@@ -370,6 +373,7 @@ class ModelStore:
             "supports_tools",
             "tools_probe_at",
             "tools_probe_error",
+            "capabilities_json",
         }
         sets: list[str] = []
         params: list[Any] = []
@@ -430,6 +434,13 @@ class ModelStore:
             ),
         )
 
+    async def mark_capabilities(self, model_id: int, capabilities: dict[str, Any] | None) -> None:
+        """保存一次完整能力探测结果（JSON）；None 表示清空。"""
+        await self._db.execute(
+            "UPDATE gw_model SET capabilities_json = ? WHERE id = ?",
+            (dump_json(capabilities) if capabilities is not None else None, model_id),
+        )
+
     async def routes_for(self, model_name: str, *, need_stream: bool = False) -> list[RouteTarget]:
         """取某对外模型的所有可用候选：模型启用 + 供应商启用 + 权重>0。"""
         sql = (
@@ -459,7 +470,7 @@ class ModelStore:
                     base_url=row["base_url"],
                     api_key=row["api_key_enc"],
                     extra=load_json(row.get("extra_json"), {}) or {},
-                    timeout_ms=int(row["timeout_ms"] or 60000),
+                    timeout_ms=int(row["timeout_ms"] or 300000),
                     connect_ms=int(row["connect_ms"] or 10000),
                     max_conns=int(row["max_conns"] or 64),
                     weight=int(row["weight"]),

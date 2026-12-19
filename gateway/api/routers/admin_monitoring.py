@@ -114,6 +114,8 @@ async def overview(
             "breakerFailuresThreshold": getattr(settings, "breaker_failure_threshold", None),
             "breakerCooldownSec": getattr(settings, "breaker_cooldown_sec", None),
             "maxFailoverAttempts": getattr(settings, "max_failover_attempts", None),
+            "retryLimit": getattr(settings, "retry_limit", None),
+            "retryBackoffMs": getattr(settings, "retry_backoff_ms", None),
         },
         "backgroundJobs": (
             {

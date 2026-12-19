@@ -20,6 +20,7 @@ SQLite 用临时库，不碰开发数据。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -104,6 +105,8 @@ class FakeUpstream:
         self.calls: list[tuple[str, dict]] = []
         #: host -> 非流式应答 (status, body)；缺省 200 + 正常补全
         self.json_reply: dict[str, tuple[int, dict]] = {}
+        #: host -> 非流式应答队列（按顺序消费；用于验证重试/先失败后成功）
+        self.json_sequence: dict[str, list[tuple[int, dict]]] = {}
         #: host -> 流式分片；缺省 200 + 两段文本
         self.sse_reply: dict[str, list[bytes]] = {}
         self.stream_headers: dict[str, dict[str, str]] = {}
@@ -126,7 +129,11 @@ class FakeUpstream:
                 },
                 stream=_AsyncChunks(chunks),
             )
-        status, payload = self.json_reply.get(host, (200, _completion()))
+        queued = self.json_sequence.get(host)
+        if queued:
+            status, payload = queued.pop(0)
+        else:
+            status, payload = self.json_reply.get(host, (200, _completion()))
         return httpx.Response(status, json=payload, headers={"x-request-id": "req-1"})
 
     def transport(self) -> httpx.MockTransport:
@@ -196,10 +203,16 @@ class Ctx:
         stream: bool = False,
         model: str = MODEL,
         extra_headers: dict[str, str] | None = None,
+        messages: list[dict] | None = None,
+        extra_body: dict | None = None,
     ):
         headers = {"authorization": f"Bearer {secret}"} if secret else {}
         headers.update(extra_headers or {})
-        payload = {"model": model, "messages": [{"role": "user", "content": "你好"}]}
+        payload = {
+            "model": model,
+            "messages": messages or [{"role": "user", "content": "你好"}],
+        }
+        payload.update(extra_body or {})
         if stream:
             payload["stream"] = True
         return await self.client.post("/v1/chat/completions", json=payload, headers=headers)
@@ -640,3 +653,170 @@ async def test_closing_the_downstream_generator_closes_the_upstream() -> None:
 
     assert stream.closed is True
     assert stream.sent == 1, "断开后不该继续从上游拉数据"
+
+
+# --------------------------------------------------------------------------- #
+# 五、agent-backend-ts 接入兼容与网关侧可靠性回归
+# --------------------------------------------------------------------------- #
+
+
+async def test_assistant_tool_call_message_with_null_content_is_accepted(ctx: Ctx) -> None:
+    """OpenAI 允许 assistant 发起工具调用时 content=null（agent 会原样回传）。"""
+    await ctx.seed()
+    messages = [
+        {"role": "user", "content": "查一下天气"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "weather", "arguments": '{"city":"sh"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"temp":20}'},
+    ]
+
+    response = await ctx.chat(messages=messages)
+
+    assert response.status_code == 200
+    sent = ctx.upstream.calls_to("p1.test")[0]
+    assert sent["messages"][1]["content"] is None
+    assert sent["messages"][1]["tool_calls"][0]["id"] == "call_1"
+
+
+async def test_null_content_without_tool_calls_is_still_rejected(ctx: Ctx) -> None:
+    await ctx.seed()
+
+    response = await ctx.chat(messages=[{"role": "assistant", "content": None}])
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "empty_content"
+    assert ctx.upstream.calls == []
+
+
+def test_thinking_switch_fields_are_forwarded_to_upstream() -> None:
+    """Qwen/GLM 的思考开关字段必须透传，未知字段仍然丢弃。"""
+    from gateway.adapters.openai_adapter import OpenAIAdapter
+
+    body = OpenAIAdapter().build_body(
+        {
+            "messages": [{"role": "user", "content": "hi"}],
+            "enable_thinking": False,
+            "thinking": {"type": "disabled"},
+            "unknown_field": "drop-me",
+        },
+        "up-model",
+        True,
+        {},
+    )
+
+    assert body["enable_thinking"] is False
+    assert body["thinking"] == {"type": "disabled"}
+    assert "unknown_field" not in body
+
+
+async def test_stream_finishes_releases_provider_slot_and_records_provider(ctx: Ctx) -> None:
+    """流式结束后必须归还供应商并发位，审计日志也要带上真实供应商/上游模型。"""
+    await ctx.seed()
+
+    response = await ctx.chat(stream=True)
+
+    assert response.status_code == 200
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ctx.gw.router.snapshot().inflight == {}
+    rows = await ctx.logs()
+    row = rows[-1]
+    assert row["provider_name"] == "prov-p1.test"
+    assert row["upstream_model"] == "up-model"
+
+
+async def test_transient_error_retries_same_candidate_before_failover(ctx: Ctx) -> None:
+    await ctx.seed(hosts=("p1.test", "p2.test"))
+    ctx.gw._settings.breaker_failure_threshold = 5
+    ctx.gw._settings.retry_limit = 1
+    ctx.gw._settings.retry_backoff_ms = 0
+    ctx.upstream.json_sequence["p1.test"] = [
+        (500, {"error": {"message": "temporary boom"}}),
+        (200, _completion("retried")),
+    ]
+
+    response = await ctx.chat()
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "retried"
+    assert response.headers["x-gateway-attempts"] == "2"
+    assert response.headers["x-gateway-provider"] == "prov-p1.test"
+    assert len(ctx.upstream.calls_to("p1.test")) == 2
+    assert ctx.upstream.calls_to("p2.test") == []
+
+
+async def test_client_error_is_not_retried_even_when_retry_enabled(ctx: Ctx) -> None:
+    await ctx.seed(hosts=("p1.test", "p2.test"))
+    ctx.gw._settings.breaker_failure_threshold = 5
+    ctx.gw._settings.retry_limit = 1
+    ctx.gw._settings.retry_backoff_ms = 0
+    ctx.upstream.json_reply["p1.test"] = (400, {"error": {"message": "bad request"}})
+
+    response = await ctx.chat()
+
+    assert response.status_code == 400
+    assert len(ctx.upstream.calls_to("p1.test")) == 1
+    assert ctx.upstream.calls_to("p2.test") == []
+
+
+async def test_admin_auth_disabled_only_on_loopback(tmp_path: Path) -> None:
+    """本地免登录开关：回环地址下 /auth/me 可直接返回 local-admin；非回环仍要求登录。"""
+    for admin_host, expected_status, expected_user in (
+        ("127.0.0.1", 200, "local-admin"),
+        ("0.0.0.0", 401, None),
+    ):
+        case_dir = tmp_path / admin_host.replace(".", "_")
+        case_dir.mkdir(parents=True, exist_ok=True)
+        settings = _settings(case_dir, admin_auth_disabled=True, admin_host=admin_host)
+        app = create_app(settings)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://gw.test") as client:
+                response = await client.get("/admin/v1/auth/me")
+                assert response.status_code == expected_status
+                if expected_user:
+                    body = response.json()
+                    assert body["username"] == expected_user
+                    assert body["authDisabled"] is True
+                    assert "admin.write" in body["permissions"]
+
+
+async def test_stream_retries_same_candidate_before_failover(ctx: Ctx) -> None:
+    """流式请求在建连阶段失败同样按 retry_limit 重试，且不泄漏并发位。"""
+    await ctx.seed(hosts=("p1.test", "p2.test"))
+    ctx.gw._settings.breaker_failure_threshold = 5
+    ctx.gw._settings.retry_limit = 1
+    ctx.gw._settings.retry_backoff_ms = 0
+    attempts = {"p1": 0}
+    original_handler = ctx.upstream._handle
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "p1.test":
+            attempts["p1"] += 1
+            if attempts["p1"] == 1:
+                ctx.upstream.calls.append(("p1.test", json.loads(request.content or b"{}")))
+                return httpx.Response(502, json={"error": {"message": "stream boom"}})
+        return original_handler(request)
+
+    await ctx.gw._client.aclose()
+    ctx.gw._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    response = await ctx.chat(stream=True)
+
+    assert response.status_code == 200
+    assert response.headers["x-gateway-attempts"] == "2"
+    assert response.headers["x-gateway-provider"] == "prov-p1.test"
+    assert len(ctx.upstream.calls_to("p1.test")) == 2
+    assert ctx.upstream.calls_to("p2.test") == []
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ctx.gw.router.snapshot().inflight == {}

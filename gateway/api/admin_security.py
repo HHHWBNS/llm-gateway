@@ -178,6 +178,29 @@ async def verify_admin_credentials(store: Store, username: str, password: str) -
     return user
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _auth_bypass_enabled(settings: Settings) -> bool:
+    """本地开发免登录：必须显式开启，且管理面只绑回环地址才生效。"""
+    return bool(settings.admin_auth_disabled) and settings.admin_host in _LOOPBACK_HOSTS
+
+
+def local_anonymous_admin() -> CurrentAdmin:
+    return CurrentAdmin(
+        user=AdminUser(
+            id=0,
+            username="local-admin",
+            display_name="本地免登录",
+            role="super_admin",
+            enabled=True,
+            token_version=0,
+            last_login_at=None,
+            created_at=None,
+        )
+    )
+
+
 @dataclass(slots=True)
 class CurrentAdmin:
     user: AdminUser
@@ -207,14 +230,16 @@ async def current_admin(
     每次都回源校验 `enabled` 与 `token_version`：管理面请求量很小，
     换来的是「禁用账号 / 改密」立即生效，不必等 token 过期。
     """
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="缺少管理凭证")
-    token = authorization.split(" ", 1)[1].strip()
     settings: Settings | None = getattr(request.app.state, "settings", None)
     if settings is None:  # pragma: no cover
         from ..config import get_settings
 
         settings = get_settings()
+    if _auth_bypass_enabled(settings):
+        return local_anonymous_admin()
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="缺少管理凭证")
+    token = authorization.split(" ", 1)[1].strip()
     payload = decode_token(token, settings.admin_token_secret)
 
     store = get_store(request)

@@ -21,7 +21,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ...adapters import get as get_adapter
 from ...adapters import presets as presets
-from ...store.common import mask_secret
+from ...core.capability_probe import probe_model_capabilities
+from ...store.common import mask_secret, now_iso
 from ..admin_common import (
     Pagination,
     governance_of,
@@ -550,7 +551,7 @@ async def quick_add(
         base_url=payload.base_url,
         api_key=payload.api_key,
         extra={},
-        timeout_ms=60_000,
+        timeout_ms=300_000,
         connect_ms=10_000,
         max_conns=64,
         enabled=True,
@@ -850,6 +851,135 @@ async def probe_model_tools(
         "supportsTools": supported,
         "detail": detail,
         "probedAt": fresh.tools_probe_at,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 统一能力探测：对话 / 流式 / 工具 / 推理 / JSON / 视觉
+# --------------------------------------------------------------------------- #
+async def _run_capability_probe(store, record):  # type: ignore[no-untyped-def]
+    provider = await store.providers.get(record.provider_id)
+    if provider is None:
+        result: dict[str, Any] = {
+            "probedAt": now_iso(),
+            "results": {
+                key: {"status": "unknown", "detail": "供应商不存在", "latencyMs": None}
+                for key in (
+                    "chat",
+                    "stream",
+                    "tools",
+                    "tools_auto",
+                    "reasoning",
+                    "json",
+                    "vision",
+                )
+            },
+        }
+    else:
+        result = await probe_model_capabilities(provider, record)
+    await store.models.mark_capabilities(record.id, result)
+    tools_result = result.get("results", {}).get("tools", {})
+    tools_status = tools_result.get("status")
+    supported = (
+        True if tools_status == "supported" else False if tools_status == "unsupported" else None
+    )
+    await store.models.mark_tools_probe(record.id, supported, tools_result.get("detail"))
+    return result
+
+
+def _capability_status_summary(result: dict[str, Any]) -> dict[str, str]:
+    return {
+        key: str(value.get("status") or "unknown")
+        for key, value in (result.get("results") or {}).items()
+        if isinstance(value, dict)
+    }
+
+
+@router.post(
+    "/models/{model_id}/capability-probe",
+    summary="探测模型对话/流式/工具/推理/JSON/视觉能力",
+)
+async def probe_model_capabilities_api(
+    model_id: int,
+    request: Request,
+    admin: CurrentAdmin = Depends(require_permission("model.write")),
+):
+    store = store_of(request)
+    governance = governance_of(request, admin)
+    record = await store.models.get(model_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="模型实例不存在")
+    result = await _run_capability_probe(store, record)
+    await governance.audit(
+        "model.capability_probe",
+        target_type="model",
+        target_id=model_id,
+        after={
+            "modelName": record.model_name,
+            "statuses": _capability_status_summary(result),
+            "probedAt": result.get("probedAt"),
+        },
+    )
+    fresh = await store.models.get(model_id)
+    assert fresh is not None
+    return {
+        "modelId": model_id,
+        "modelName": fresh.model_name,
+        "upstreamModel": fresh.upstream_model,
+        "capabilities": result,
+        "probedAt": result.get("probedAt"),
+        "supportsTools": fresh.supports_tools,
+    }
+
+
+@router.post("/models/capability-probe", summary="批量探测所有启用模型的完整能力")
+async def probe_all_models_capabilities(
+    request: Request,
+    admin: CurrentAdmin = Depends(require_permission("model.write")),
+):
+    store = store_of(request)
+    governance = governance_of(request, admin)
+    records = [m for m in await store.models.list_all() if m.enabled]
+    results = await asyncio.gather(
+        *(_run_capability_probe(store, r) for r in records), return_exceptions=True
+    )
+    items: list[dict[str, Any]] = []
+    status_counts: dict[str, dict[str, int]] = {}
+    for record, result in zip(records, results, strict=False):
+        if isinstance(result, BaseException):
+            result = {
+                "probedAt": now_iso(),
+                "results": {
+                    "chat": {
+                        "status": "unknown",
+                        "detail": f"{type(result).__name__}: {result}"[:240],
+                    }
+                },
+            }
+        summary = _capability_status_summary(result)
+        for capability, status in summary.items():
+            bucket = status_counts.setdefault(capability, {})
+            bucket[status] = bucket.get(status, 0) + 1
+        items.append(
+            {
+                "modelId": record.id,
+                "modelName": record.model_name,
+                "upstreamModel": record.upstream_model,
+                "provider": record.provider_name,
+                "capabilities": result,
+                "probedAt": result.get("probedAt"),
+            }
+        )
+    await governance.audit(
+        "gateway.capability_probe",
+        target_type="gateway",
+        after={"total": len(items), "statuses": status_counts},
+    )
+    return {
+        "total": len(items),
+        "probedAt": now_iso(),
+        "summary": status_counts,
+        "items": items,
     }
 
 

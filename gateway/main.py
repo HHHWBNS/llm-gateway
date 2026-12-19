@@ -425,6 +425,10 @@ async def lifespan(app: FastAPI):
         logger.warning(
             "GW_ADMIN_ALLOW_CIDRS 为空：管理面不限制来源网段。生产环境请配置成运维网段。"
         )
+    if settings.admin_auth_disabled:
+        logger.warning(
+            "GW_ADMIN_AUTH_DISABLED=true：管理面免登录（仅本地开发用，生产务必关闭）"
+        )
 
     admin_listener: AdminListener | None = None
     if settings.admin_port:

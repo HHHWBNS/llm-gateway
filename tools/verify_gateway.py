@@ -476,6 +476,9 @@ def main() -> int:
         # 故障转移要快：首选不可达时连接超时短一点
         "GW_BREAKER_FAILURE_THRESHOLD": "2",
         "GW_BREAKER_COOLDOWN_SEC": "2",
+        # 端到端断言「失败一次就换备选」，不继承 .env 里的同候选重试配置
+        "GW_RETRY_LIMIT": "0",
+        "GW_RETRY_BACKOFF_MS": "0",
         # ---- 以下三项必须**显式钉死**，不能听凭 .env ----
         # 这套断言全程只打一个端口。既然运行时现在会读 .env
         # （gateway/envfile.py），如果 .env 里配了 GW_ADMIN_PORT=8101，
@@ -485,6 +488,9 @@ def main() -> int:
         "GW_ADMIN_PORT": "0",
         "GW_ADMIN_HOST": "127.0.0.1",
         "GW_ADMIN_ALLOW_CIDRS": "127.0.0.1/32",
+        # 本地开发可能开着免登录开关（.env 里 GW_ADMIN_AUTH_DISABLED=true）；
+        # 这套断言要验证 401/403，必须显式关掉，否则免登录直接放行。
+        "GW_ADMIN_AUTH_DISABLED": "false",
     }
     if USE_MYSQL:
         env.update(

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS `gw_model` (
   `supports_tools`    TINYINT(1)   NULL                COMMENT '能否用于强制函数调用(tool_choice)：1 能 / 0 不能 / NULL 未探测',
   `tools_probe_at`    DATETIME     NULL                COMMENT '能力探测时间',
   `tools_probe_error` VARCHAR(255) NULL                COMMENT '能力探测结论说明（不支持或无法判定时给人看的原因）',
+  `capabilities_json` JSON         NULL                COMMENT '完整能力探测结果：chat/stream/tools/tools_auto/reasoning/json/vision',
   `created_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),

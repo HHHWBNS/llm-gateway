@@ -97,8 +97,10 @@ async def login(payload: LoginRequest, request: Request):
 
 
 @router.get("/auth/me", response_model=AdminView, summary="当前登录账号")
-async def me(admin: CurrentAdmin = Depends(current_admin)):
-    return admin_to_view(admin.user)
+async def me(request: Request, admin: CurrentAdmin = Depends(current_admin)):
+    view = admin_to_view(admin.user)
+    view["authDisabled"] = _settings_of(request).admin_auth_disabled and admin.user.id == 0
+    return view
 
 
 @router.post("/auth/password", summary="修改自己的密码")

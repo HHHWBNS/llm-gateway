@@ -103,6 +103,8 @@ def base_env(db_path: Path) -> dict[str, str]:
         "GW_ADMIN_HOST": "127.0.0.1",
         "GW_ADMIN_ALLOW_CIDRS": "127.0.0.1/32",
         "GW_ADMIN_TOKEN_SECRET": "verify-admin-port-secret-0123456789",
+        # 不能继承操作员 .env 里的本地免登录开关：本脚本要验证鉴权与审计
+        "GW_ADMIN_AUTH_DISABLED": "false",
         "GW_BOOTSTRAP_ADMIN_USERNAME": ADMIN_USER,
         "GW_BOOTSTRAP_ADMIN_PASSWORD": ADMIN_PASS,
         "GW_LOG_LEVEL": "WARNING",

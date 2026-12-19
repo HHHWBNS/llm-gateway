@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ...config import Settings, get_settings
+from ...config import Settings
 from ...core.gateway import GatewayError, RequestContext, StreamResult
 from ...core.logging_setup import current_trace_id
 from ...store.keys import ApiKey
@@ -109,10 +109,11 @@ async def chat_completions(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
     x_request_id: str | None = Header(default=None),
-    settings: Settings = Depends(get_settings),
     gateway: Gateway = Depends(gateway_of),
 ):
     started = time.monotonic()
+    # 从 app.state 取配置，保证与 create_app(settings) 传入的那份一致（测试/多环境不串读 .env）
+    settings: Settings = request.app.state.settings
     store = store_of(request)
 
     # ---- 1. 密钥鉴权 ---------------------------------------------------- #

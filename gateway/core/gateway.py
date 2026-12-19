@@ -122,6 +122,8 @@ class StreamResult:
     trace_id: str
     headers: dict[str, str]
     frame_kind: str = "sse"
+    # 收尾（记录日志、归还供应商并发位）需要完整的路由目标，不能只靠 candidate_key 反查。
+    route_target: RouteTarget | None = None
 
 
 class Gateway:
@@ -197,71 +199,104 @@ class Gateway:
         targets = await self._candidates(ctx)
         last_error: GatewayError | None = None
         attempts = 0
+        candidates_tried = 0
+        max_candidates = max(1, self._settings.max_failover_attempts)
+        retry_limit = max(0, self._settings.retry_limit)
 
         for target in targets:
-            if attempts >= max(1, self._settings.max_failover_attempts):
+            if candidates_tried >= max_candidates:
                 break
-            attempts += 1
             if not self._router.try_acquire(target):
                 self._router.count("provider_full")
                 continue
-            released = False
-            if self._router._skip(target, time.monotonic(), self._settings.breaker_cooldown_sec):  # type: ignore[attr-defined]
+            candidates_tried += 1
+            target_retries = 0
+            fatal = False
+            if self._router._skip(  # type: ignore[attr-defined]
+                target, time.monotonic(), self._settings.breaker_cooldown_sec
+            ):
                 self._router.mark_half_open(target)
             try:
-                body, status, headers = await self._call_json(ctx, target)
-            except AdapterError as exc:
-                retriable, code, http_status = classify_error(exc)
-                opened = self._router.record_failure(target, code) if retriable else False
-                self._audit(
-                    ctx,
-                    target,
-                    status=STATUS_UPSTREAM_ERROR,
-                    http_status=http_status,
-                    code=code,
-                    message=str(exc),
-                    attempts=attempts,
-                )
-                last_error = GatewayError(
-                    f"上游错误：{exc}", status=http_status, code=code, error_type="upstream_error"
-                )
-                if not retriable:
-                    break
-                if opened:
-                    self._router.count("breaker_open")
-                continue
-            except httpx.HTTPError as exc:
-                self._router.record_failure(target, "transport_error")
-                self._audit(
-                    ctx,
-                    target,
-                    status=STATUS_UPSTREAM_ERROR,
-                    http_status=502,
-                    code="transport_error",
-                    message=str(exc),
-                    attempts=attempts,
-                )
-                last_error = GatewayError(
-                    f"上游连接失败：{exc}", status=502, error_type="upstream_error"
-                )
-                continue
-            else:
-                self._router.record_success(target)
-                usage = await self._parse_usage(target, body)
-                self._finalize(
-                    ctx, target, usage=usage, attempts=attempts, status=STATUS_OK, http_status=status
-                )
-                return ChatResult(
-                    body=body,
-                    status=status,
-                    headers=headers,
-                    target=target.candidate_key,
-                    attempts=attempts,
-                    trace_id=ctx.trace_id,
-                )
+                while True:
+                    attempts += 1
+                    try:
+                        body, status, headers = await self._call_json(ctx, target)
+                    except AdapterError as exc:
+                        retriable, code, http_status = classify_error(exc)
+                        opened = (
+                            self._router.record_failure(target, code) if retriable else False
+                        )
+                        self._audit(
+                            ctx,
+                            target,
+                            status=STATUS_UPSTREAM_ERROR,
+                            http_status=http_status,
+                            code=code,
+                            message=str(exc),
+                            attempts=attempts,
+                        )
+                        last_error = GatewayError(
+                            f"上游错误：{exc}",
+                            status=http_status,
+                            code=code,
+                            error_type="upstream_error",
+                        )
+                        if not retriable:
+                            fatal = True
+                            break
+                        if opened:
+                            self._router.count("breaker_open")
+                            break
+                        if target_retries < retry_limit:
+                            target_retries += 1
+                            await self._wait_before_retry(target_retries)
+                            continue
+                        break
+                    except httpx.HTTPError as exc:
+                        opened = self._router.record_failure(target, "transport_error")
+                        self._audit(
+                            ctx,
+                            target,
+                            status=STATUS_UPSTREAM_ERROR,
+                            http_status=502,
+                            code="transport_error",
+                            message=str(exc),
+                            attempts=attempts,
+                        )
+                        last_error = GatewayError(
+                            f"上游连接失败：{exc}", status=502, error_type="upstream_error"
+                        )
+                        if opened:
+                            self._router.count("breaker_open")
+                            break
+                        if target_retries < retry_limit:
+                            target_retries += 1
+                            await self._wait_before_retry(target_retries)
+                            continue
+                        break
+                    else:
+                        self._router.record_success(target)
+                        usage = await self._parse_usage(target, body)
+                        self._finalize(
+                            ctx,
+                            target,
+                            usage=usage,
+                            attempts=attempts,
+                            status=STATUS_OK,
+                            http_status=status,
+                        )
+                        return ChatResult(
+                            body=body,
+                            status=status,
+                            headers=headers,
+                            target=target.candidate_key,
+                            attempts=attempts,
+                            trace_id=ctx.trace_id,
+                        )
             finally:
-                if not released:
-                    self._router.release(target)
+                self._router.release(target)
+            if fatal:
+                break
 
         if last_error is None:
             last_error = GatewayError(
@@ -285,8 +320,11 @@ class Gateway:
             targets = await self._candidates(ctx, need_stream=True)
             last_error: GatewayError | None = None
             attempts = 0
+            candidates_tried = 0
+            max_candidates = max(1, self._settings.max_failover_attempts)
+            retry_limit = max(0, self._settings.retry_limit)
             for target in targets:
-                if attempts >= max(1, self._settings.max_failover_attempts):
+                if candidates_tried >= max_candidates:
                     break
                 # 顺序很重要：先判熔断并 mark_half_open，再占用并发位。
                 # 反过来的话，被熔断跳过的候选会白占一个并发位直到请求结束。
@@ -297,68 +335,112 @@ class Gateway:
                 if not self._router.try_acquire(target):
                     self._router.count("provider_full")
                     continue
-                attempts += 1
+                candidates_tried += 1
+                target_retries = 0
+                fatal = False
+                holding_slot = True
                 try:
-                    stream = await self._open_stream(ctx, target)
-                except AdapterError as exc:
+                    while True:
+                        attempts += 1
+                        try:
+                            stream = await self._open_stream(ctx, target)
+                        except AdapterError as exc:
+                            self._router.release(target)
+                            holding_slot = False
+                            retriable, code, http_status = classify_error(exc)
+                            opened = (
+                                self._router.record_failure(target, code)
+                                if retriable
+                                else False
+                            )
+                            self._audit(
+                                ctx,
+                                target,
+                                status=STATUS_UPSTREAM_ERROR,
+                                http_status=http_status,
+                                code=code,
+                                message=str(exc),
+                                attempts=attempts,
+                            )
+                            last_error = GatewayError(
+                                f"上游错误：{exc}",
+                                status=http_status,
+                                code=code,
+                                error_type="upstream_error",
+                            )
+                            if not retriable:
+                                fatal = True
+                                break
+                            if opened:
+                                self._router.count("breaker_open")
+                                break
+                            if target_retries < retry_limit:
+                                target_retries += 1
+                                await self._wait_before_retry(target_retries)
+                                if not self._router.try_acquire(target):
+                                    self._router.count("provider_full")
+                                    break
+                                holding_slot = True
+                                continue
+                            break
+                        except httpx.HTTPError as exc:
+                            self._router.release(target)
+                            holding_slot = False
+                            opened = self._router.record_failure(target, "transport_error")
+                            self._audit(
+                                ctx,
+                                target,
+                                status=STATUS_UPSTREAM_ERROR,
+                                http_status=502,
+                                code="transport_error",
+                                message=str(exc),
+                                attempts=attempts,
+                            )
+                            last_error = GatewayError(
+                                f"上游连接失败：{exc}",
+                                status=502,
+                                error_type="upstream_error",
+                            )
+                            if opened:
+                                self._router.count("breaker_open")
+                                break
+                            if target_retries < retry_limit:
+                                target_retries += 1
+                                await self._wait_before_retry(target_retries)
+                                if not self._router.try_acquire(target):
+                                    self._router.count("provider_full")
+                                    break
+                                holding_slot = True
+                                continue
+                            break
+                        else:
+                            self._router.record_success(target)
+                            self._metrics.active_streams += 1
+                            self._metrics.total_streams += 1
+                            base_headers = {
+                                "X-Trace-Id": ctx.trace_id,
+                                "X-Gateway-Model": target.model_name,
+                                "X-Gateway-Provider": target.provider_name,
+                                "X-Gateway-Attempts": str(attempts),
+                            }
+                            return StreamResult(
+                                stream=stream,
+                                target=target.candidate_key,
+                                attempts=attempts,
+                                trace_id=ctx.trace_id,
+                                headers=base_headers,
+                                frame_kind=str(target.extra.get("frame_kind") or "sse"),
+                                route_target=target,
+                            )
+                except BaseException:
+                    if holding_slot:
+                        self._router.release(target)
+                    raise
+                if holding_slot:
+                    # 正常情况下失败分支都已 release；这里兜底确保不泄漏并发位。
                     self._router.release(target)
-                    retriable, code, http_status = classify_error(exc)
-                    if retriable:
-                        opened = self._router.record_failure(target, code)
-                        if opened:
-                            self._router.count("breaker_open")
-                    self._audit(
-                        ctx,
-                        target,
-                        status=STATUS_UPSTREAM_ERROR,
-                        http_status=http_status,
-                        code=code,
-                        message=str(exc),
-                        attempts=attempts,
-                    )
-                    last_error = GatewayError(
-                        f"上游错误：{exc}",
-                        status=http_status,
-                        code=code,
-                        error_type="upstream_error",
-                    )
-                    if not retriable:
-                        break
-                    continue
-                except httpx.HTTPError as exc:
-                    self._router.release(target)
-                    self._router.record_failure(target, "transport_error")
-                    self._audit(
-                        ctx,
-                        target,
-                        status=STATUS_UPSTREAM_ERROR,
-                        http_status=502,
-                        code="transport_error",
-                        message=str(exc),
-                        attempts=attempts,
-                    )
-                    last_error = GatewayError(
-                        f"上游连接失败：{exc}", status=502, error_type="upstream_error"
-                    )
-                    continue
-
-                self._router.record_success(target)
-                self._metrics.active_streams += 1
-                self._metrics.total_streams += 1
-                base_headers = {
-                    "X-Trace-Id": ctx.trace_id,
-                    "X-Gateway-Model": target.model_name,
-                    "X-Gateway-Provider": target.provider_name,
-                    "X-Gateway-Attempts": str(attempts),
-                }
-                return StreamResult(
-                    stream=stream,
-                    target=target.candidate_key,
-                    attempts=attempts,
-                    trace_id=ctx.trace_id,
-                    headers=base_headers,
-                    frame_kind=str(target.extra.get("frame_kind") or "sse"),
-                )
+                if fatal:
+                    break
 
             if last_error is None:
                 last_error = GatewayError(
@@ -388,12 +470,14 @@ class Gateway:
         因此并发槽、TPM 结算、审计日志都不会漏。
         """
 
+        resolved_target = target if target is not None else result.route_target
+
         async def _finish() -> None:
             self._metrics.active_streams = max(0, self._metrics.active_streams - 1)
             self._metrics.observe_ttft(result.stream.metrics.ttft_ms)
             await self._release_stream_slot(ctx)
-            if target is not None:
-                self._router.release(target)
+            if resolved_target is not None:
+                self._router.release(resolved_target)
 
         async def _emit(metrics) -> None:  # type: ignore[no-untyped-def]
             status = STATUS_CLIENT_ABORT if metrics.client_aborted else STATUS_OK
@@ -401,7 +485,7 @@ class Gateway:
                 status = STATUS_UPSTREAM_ERROR
             self._finalize(
                 ctx,
-                target,
+                resolved_target,
                 usage=metrics.usage,
                 attempts=result.attempts,
                 status=status,
@@ -432,11 +516,17 @@ class Gateway:
                     code="model_not_allowed",
                     error_type="permission_error",
                 )
-        context_window = None
         for message in ctx.messages:
-            if isinstance(message, dict) and message.get("content") is None:
+            if not isinstance(message, dict):
+                continue
+            if message.get("content") is None:
+                # OpenAI 协议允许 assistant 在发起工具调用时 content=null；
+                # agent 工具回合会把上一轮 tool_calls 原样带回，必须放行，
+                # 否则所有工具调用后的第二轮请求都会被网关以 400 拒掉。
+                tool_calls = message.get("tool_calls")
+                if message.get("role") == "assistant" and isinstance(tool_calls, list) and tool_calls:
+                    continue
                 raise GatewayError("messages 中存在 content 为空的消息", code="empty_content")
-        del context_window
 
     async def _pre_limits(self, ctx: RequestContext) -> None:
         key = ctx.api_key
@@ -631,6 +721,12 @@ class Gateway:
         )
         await stream.open()
         return stream
+
+    async def _wait_before_retry(self, retry_index: int) -> None:
+        """同候选重试前退避等待；retry_backoff_ms=0 时不等（测试/低延迟场景）。"""
+        delay_ms = max(0, self._settings.retry_backoff_ms) * max(1, retry_index)
+        if delay_ms > 0:
+            await asyncio.sleep(delay_ms / 1000)
 
     async def _parse_usage(self, target: RouteTarget, body: dict[str, Any]):
         adapter = get_adapter(target.plugin)
