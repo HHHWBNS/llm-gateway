@@ -44,6 +44,7 @@ class AdminView(ApiModel):
     last_login_at: str | None
     created_at: str | None = None
     permissions: list[str] = Field(default_factory=list)
+    auth_disabled: bool = False
 
 
 class LoginResponse(ApiModel):
@@ -81,7 +82,7 @@ class ProviderCreate(ApiModel):
     base_url: str = Field(min_length=4, max_length=255)
     api_key: str | None = Field(default=None, max_length=512, description="上游密钥，仅写入")
     extra: dict[str, Any] = Field(default_factory=dict)
-    timeout_ms: int = Field(default=60_000, ge=1_000, le=600_000)
+    timeout_ms: int = Field(default=300_000, ge=1_000, le=600_000)
     connect_ms: int = Field(default=10_000, ge=500, le=120_000)
     max_conns: int = Field(default=64, ge=0, le=10_000, description="0 表示不限")
     enabled: bool = True

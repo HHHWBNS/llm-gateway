@@ -59,7 +59,7 @@ async function load(): Promise<void> {
       rows.value = state.user ? [state.user] : []
     }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -107,7 +107,7 @@ async function save(): Promise<void> {
     dialog.value = false
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '保存失败')
+    showToast(exc instanceof Error ? exc.message : '保存失败', 'error')
   }
 }
 
@@ -118,13 +118,13 @@ async function remove(row: AdminUser): Promise<void> {
     showToast('账号已删除')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '删除失败')
+    showToast(exc instanceof Error ? exc.message : '删除失败', 'error')
   }
 }
 
 async function changePassword(): Promise<void> {
   if (passwordForm.newPassword.length < 8) {
-    showToast('新密码至少 8 位')
+    showToast('新密码至少 8 位', 'warning')
     return
   }
   try {
@@ -138,7 +138,7 @@ async function changePassword(): Promise<void> {
     showToast('密码已修改，请重新登录')
     window.setTimeout(() => window.location.reload(), 1200)
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '修改失败')
+    showToast(exc instanceof Error ? exc.message : '修改失败', 'error')
   }
 }
 
@@ -147,17 +147,22 @@ onMounted(load)
 
 <template>
   <div>
+    <div class="cp-page-head">
+      <div>
+        <h2>账号与权限</h2>
+        <p>管理管理员账号与 RBAC 权限矩阵；密码只保存哈希，写操作全部写入操作审计。</p>
+      </div>
+      <div class="cp-page-actions">
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button size="small" @click="passwordDialog = true">修改我的密码</el-button>
+        <el-button v-if="canWrite" size="small" type="primary" @click="openCreate">新增账号</el-button>
+      </div>
+    </div>
+
     <div class="cp-notice info">
       角色是<strong>白名单语义</strong>：权限点没在矩阵里就是拒绝。
       任何角色的写操作都会记入操作审计（含前后值、来源 IP）。
       明文密钥连超级管理员也读不回 —— 那是设计上的不可能，不是权限问题。
-    </div>
-
-    <div class="cp-toolbar">
-      <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      <div class="cp-spacer" />
-      <el-button size="small" @click="passwordDialog = true">修改我的密码</el-button>
-      <el-button v-if="canWrite" size="small" type="primary" @click="openCreate">新增账号</el-button>
     </div>
 
     <div class="cp-card">
@@ -169,7 +174,7 @@ onMounted(load)
           </div>
         </div>
       </div>
-      <el-table :data="rows" size="small" empty-text="没有账号">
+      <el-table :data="rows" size="small" v-loading="loading" empty-text="没有账号">
         <el-table-column prop="username" label="用户名" min-width="130" />
         <el-table-column prop="displayName" label="显示名" min-width="120" />
         <el-table-column label="角色" width="130">
@@ -222,7 +227,7 @@ onMounted(load)
         v-for="(note, permission) in roleMatrix?.notes ?? {}"
         :key="permission"
         class="cp-notice info"
-        style="margin-bottom: 10px"
+        style="margin-bottom: 8px"
       >
         <code>{{ permission }}</code>：{{ note }}
       </div>

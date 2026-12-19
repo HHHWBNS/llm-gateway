@@ -236,6 +236,7 @@ def main() -> int:
         "GW_ADMIN_PORT": str(ADM_PORT),
         "GW_ADMIN_HOST": "127.0.0.1",
         "GW_ADMIN_ALLOW_CIDRS": "127.0.0.1/32",
+        "GW_ADMIN_AUTH_DISABLED": "false",
         "GW_BOOTSTRAP_ADMIN_ENABLED": "true",
         "GW_BOOTSTRAP_ADMIN_USERNAME": "admin",
         "GW_BOOTSTRAP_ADMIN_PASSWORD": TEST_PASSWORD,

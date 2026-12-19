@@ -149,6 +149,7 @@ def model_to_view(record: ModelRecord) -> dict[str, Any]:
         "supportsTools": record.supports_tools,
         "toolsProbeAt": record.tools_probe_at,
         "toolsProbeError": record.tools_probe_error,
+        "capabilities": record.capabilities,
         "createdAt": record.created_at,
         "updatedAt": record.updated_at,
     }

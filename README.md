@@ -216,7 +216,7 @@ python tools/probe_upstream.py --base-url https://api.deepseek.com/v1 --api-key 
 | 认证 | `/auth/login` `/auth/me` `/auth/password` `/auth/permissions` | 登录、当前账号、改密、RBAC 矩阵 |
 | 账号 | `/admins`（增删改查） | 仅 `admin.write`；含「不能删自己」「必须留一个超管」的保护 |
 | 供应商 | `/providers`（增删改查）`/providers/{id}/health` `/health-check` `/providers/probe` `/provider-presets` `/quick-add` `/plugins` | 上游连接与适配器插件；`/providers/probe` 探测候选地址并**拉回上游模型清单**；`/quick-add` 一次建好供应商+模型 |
-| 模型 | `/models`（增删改查）`/models/import` `/route-table` | 对外模型名 × 供应商；`/models/import` 把探测到的模型**批量建实例** |
+| 模型 | `/models`（增删改查）`/models/import` `/route-table` `/models/{id}/tools-probe` `/models/tools-probe` `/models/{id}/capability-probe` `/models/capability-probe` | 对外模型名 × 供应商；`/models/import` 把探测到的模型**批量建实例**；`*-probe` 真实发最小请求探测「能否强制函数调用」与完整能力（对话/流式/工具/推理/JSON/视觉） |
 | 密钥 | `/keys`（增删改查）`/keys/{id}/revoke` `/reset-quota` `/usage` | 明文**仅创建响应一次** |
 | 大盘 | `/dashboard/overview` `/timeseries` `/models` `/config-version` `/breakers/reset` `/flush` | 落库事实 + 进程实时指标（标注 `scope: instance`） |
 | 审计 | `/logs/requests` `/logs/requests/{traceId}` `/logs/admin` `/logs/conversations` `/logs/stats` | 请求审计、按 traceId 检索、管理操作审计、对话采样 |
@@ -269,6 +269,8 @@ TPM 入口按预估预占、结束按实际结算；Redis 不可用则降级内�
 **故障转移**：按 `priority` 升序尝试，同优先级内按 `weight` 平滑加权轮询。
 熔断打开或并发满的候选跳过；连续失败达阈值熔断，冷却后放一个半开探测。
 **「上游不可用」在还没向客户端写任何字节时判定**，因此可以安全换候选。
+瞬态错误（429/5xx/连接超时）可先按 `GW_RETRY_LIMIT` 在原候选上重试（退避 `GW_RETRY_BACKOFF_MS`），
+仍失败或 4xx 不重试时再换下一个候选；最多尝试 `GW_MAX_FAILOVER_ATTEMPTS` 个候选。
 
 **配置热加载**：管理面每次写配置自增 `gw_config_version`，网关按
 `GW_CONFIG_POLL_INTERVAL_SEC`（默认 3 秒）轮询，变化即清进程内缓存。
@@ -277,6 +279,11 @@ TPM 入口按预估预占、结束按实际结算；Redis 不可用则降级内�
 **密钥吊销立即生效**：两道措施 —— 本实例就地逐出缓存（不等 TTL），
 外加 `bump_version` 让**其它实例**也通过轮询清缓存。
 因此「吊销最长 3 秒生效」是**承诺的上限**，不是碰巧等到 TTL。
+
+**模型能力探测**：每个模型实例可一键探测七项能力（chat / stream / tools / tools_auto /
+reasoning / json / vision），结论分三态 `supported` / `unsupported` / `unknown` 并落库
+`gw_model.capabilities_json`；结果不覆盖上游健康状态 ——「服务活着」不等于「模型具备某项能力」。
+其中 `tools` 即「能否用于强制函数调用（`tool_choice`）」，与旧字段 `supportsTools` 同步。
 
 ## 目录结构
 
@@ -312,7 +319,7 @@ llm-gateway/
 | **`scripts/check-all.cmd` / `.sh`** | **本地门禁**：语法编译 + 单测 + 占位符 + 编码 + 端口隔离 + 配置生效 + 前端类型检查（`--full` 再加双后端端到端）。CI 跑同一串命令 |
 | `check_deploy_ready.py` | 部署就绪只读自检（依赖/表结构/密钥/白名单/端口/保留期/进程守护/前端产物） |
 | `verify_config.py` | **配置是否真的生效**：干净环境下按 `.env` 起一次服务，从 `/health` 反查后端/账号/端口 |
-| `verify_gateway.py` | 端到端 84 项（SQLite / MySQL 双后端） |
+| `verify_gateway.py` | 端到端 121 项（SQLite / MySQL 双后端，含模型能力探测） |
 | `verify_admin_port.py` | 管理面独立端口 16 项（路径隔离 / 状态单份 / 信号 / 端口冲突） |
 | `verify_console_render.py` | **真浏览器渲染控制台** 33 项：无头 Edge/Chrome + CDP 逐页渲染、断言特征内容、收集 JS 报错与失败请求、**存截图**（`var/shots`）。跑在隔离的临时库上，不碰真实数据 |
 | `verify_console_actions.py` | **真浏览器点击控制台** 18 项：新增供应商（地址自动填充）→ 测试连通拉清单 → 从上游导入模型 → 用导入的模型发起真实调用 |
@@ -356,7 +363,7 @@ python tools/check_deploy_ready.py --try-mysql       # 额外真实连库核对 
 # 配置是否真的生效（干净环境 + 真起服务 + 读 /health 反查）——8 项
 python tools/verify_config.py
 
-# 端到端 84 项：管理面鉴权与 RBAC、供应商/模型/密钥、SSE 逐字节一致、限流、
+# 端到端 121 项：管理面鉴权与 RBAC、供应商/模型/密钥、模型能力探测、SSE 逐字节一致、限流、
 # 故障转移、审计与账单、响应契约、告警真能触发、数据保留清理、吊销立即生效
 python tools/verify_gateway.py
 python tools/verify_gateway.py --mysql              # 自动准备独立测试库，不碰正式库
@@ -402,6 +409,8 @@ cd web && node_modules/.bin/vue-tsc --noEmit && node_modules/.bin/vite build
 2. **来源白名单**：`GW_ADMIN_ALLOW_CIDRS` 必须配，不要留空（留空 = 不限制，登录接口全开放）。
 3. **密钥**：`GW_ADMIN_TOKEN_SECRET` 用足够长的随机串；多实例部署时要一致。
    忘了超管密码用 `python tools/reset_admin_password.py --username admin`（离线重置）。
+   本地开发可临时开 `GW_ADMIN_AUTH_DISABLED=true`（仅在 `GW_ADMIN_HOST` 为回环地址时生效，
+   控制台免登录），**生产必须保持 `false`**。
 4. **数据库**：`GW_DB_BACKEND=mysql`；装 `aiomysql` **和 `cryptography`**（缺后者会在
    启动阶段报 `caching_sha2_password` 相关错误）；用专用账号
    （`python tools/mysql_app_user.py --write-env .env`），别用 root。

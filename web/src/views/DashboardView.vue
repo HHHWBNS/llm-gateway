@@ -33,7 +33,7 @@ async function load(): Promise<void> {
     });
     series.value = ts.series;
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : "加载大盘失败");
+    showToast(exc instanceof Error ? exc.message : "加载大盘失败", "error");
   } finally {
     loading.value = false;
   }
@@ -46,7 +46,7 @@ async function resetBreakers(): Promise<void> {
     showToast(`已重置 ${result.cleared} 个熔断器`);
     await load();
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : "重置失败");
+    showToast(exc instanceof Error ? exc.message : "重置失败", "error");
   }
 }
 
@@ -56,7 +56,7 @@ async function flushLedger(): Promise<void> {
     showToast(`已刷盘 ${result.written} 条，队列剩余 ${result.pending}`);
     await load();
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : "刷盘失败");
+    showToast(exc instanceof Error ? exc.message : "刷盘失败", "error");
   }
 }
 
@@ -70,6 +70,7 @@ async function purgeLogs(): Promise<void> {
     if (would.requests === 0 && would.conversations === 0) {
       showToast(
         `没有超过保留期的数据（请求日志 ${preview.logRetentionDays} 天 / 对话采样 ${preview.conversationRetentionDays} 天）`,
+        "info",
       );
       return;
     }
@@ -85,7 +86,7 @@ async function purgeLogs(): Promise<void> {
     showToast(`已清理：请求日志 ${done.requests} 行、对话采样 ${done.conversations} 行`);
     await load();
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : "清理失败");
+    showToast(exc instanceof Error ? exc.message : "清理失败", "error");
   }
 }
 
@@ -99,28 +100,32 @@ onMounted(load);
 
 <template>
   <div>
+    <div class="cp-page-head">
+      <div>
+        <h2>监控大盘</h2>
+        <p>实时掌握请求流量、延迟、成本与网关保护状态；数据来自落库事实 + 进程实时指标。</p>
+      </div>
+      <div class="cp-page-actions">
+        <el-radio-group v-model="windowKey" size="small" @change="load">
+          <el-radio-button value="5m">5 分钟</el-radio-button>
+          <el-radio-button value="15m">15 分钟</el-radio-button>
+          <el-radio-button value="1h">1 小时</el-radio-button>
+          <el-radio-button value="24h">24 小时</el-radio-button>
+          <el-radio-button value="7d">7 天</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button size="small" @click="flushLedger">立即刷盘审计</el-button>
+        <el-button v-if="canWrite" size="small" @click="purgeLogs">清理过期日志</el-button>
+        <el-button v-if="canWrite" size="small" @click="resetBreakers">重置熔断器</el-button>
+      </div>
+    </div>
+
     <div class="cp-notice info">
-      同一个进程同时提供业务面 <code>/v1/*</code> 与管理面 <code>/admin/v1/*</code>。
-      <strong>数据面与管理面同库</strong>，所以页面上的配置就是网关正在读的那份 ——
-      不存在「下发失败」这类中间状态。
+      同一个进程同时提供业务面 <code>/v1/*</code> 与管理面 <code>/admin/v1/*</code>，配置同库即写即生效；
+      页面配置就是网关正在读的那份数据。
     </div>
 
-    <div class="cp-toolbar">
-      <el-radio-group v-model="windowKey" size="small" @change="load">
-        <el-radio-button value="5m">5 分钟</el-radio-button>
-        <el-radio-button value="15m">15 分钟</el-radio-button>
-        <el-radio-button value="1h">1 小时</el-radio-button>
-        <el-radio-button value="24h">24 小时</el-radio-button>
-        <el-radio-button value="7d">7 天</el-radio-button>
-      </el-radio-group>
-      <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      <div class="cp-spacer" />
-      <el-button size="small" @click="flushLedger">立即刷盘审计</el-button>
-      <el-button v-if="canWrite" size="small" @click="purgeLogs">清理过期日志</el-button>
-      <el-button v-if="canWrite" size="small" @click="resetBreakers">重置熔断器</el-button>
-    </div>
-
-    <div class="cp-grid cp-grid-4">
+    <div class="cp-grid cp-grid-4" v-loading="loading">
       <div class="cp-stat">
         <div class="label">请求量</div>
         <div class="value">{{ fmt(overview?.metrics.requests) }}</div>
@@ -128,7 +133,7 @@ onMounted(load);
           窗口 {{ overview?.window }} · 流式 {{ fmt(overview?.metrics.streamRequests) }}
         </div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat" :class="(overview?.metrics.errorRate ?? 0) > 0.05 ? 'red' : 'green'">
         <div class="label">错误率</div>
         <div
           class="value"
@@ -138,7 +143,7 @@ onMounted(load);
         </div>
         <div class="hint">失败 {{ fmt(overview?.metrics.errors) }} 次</div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat violet">
         <div class="label">Token 消耗</div>
         <div class="value">{{ fmt(overview?.metrics.totalTokens) }}</div>
         <div class="hint">
@@ -146,7 +151,7 @@ onMounted(load);
           {{ fmt(overview?.metrics.completionTokens) }}
         </div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat amber">
         <div class="label">成本</div>
         <div class="value">¥{{ fmt(overview?.metrics.cost, 4) }}</div>
         <div class="hint">按模型登记单价估算</div>
@@ -158,12 +163,12 @@ onMounted(load);
           平均 {{ fmt(overview?.metrics.ttftAvgMs, 1) }} ms · 仅统计拿到过首字的请求
         </div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat green">
         <div class="label">活跃 SSE 连接</div>
         <div class="value">{{ fmt(overview?.gatewayRuntime.activeStreams) }}</div>
         <div class="hint">进程级 · 单实例视角</div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat violet">
         <div class="label">审计队列积压</div>
         <div class="value">
           {{ fmt(overview?.gatewayRuntime.auditQueue?.queued as number) }}
@@ -173,7 +178,7 @@ onMounted(load);
           {{ fmt(overview?.gatewayRuntime.auditQueue?.dropped as number) }}
         </div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat" :class="overview?.gatewayRuntime.limiter?.degraded ? 'red' : 'green'">
         <div class="label">限流后端</div>
         <div class="value" style="font-size: 18px">
           <span class="cp-tag" :class="overview?.gatewayRuntime.limiter?.degraded ? 'err' : 'ok'">
@@ -190,7 +195,12 @@ onMounted(load);
       </div>
     </div>
 
-    <div class="cp-grid cp-grid-2" style="margin-top: 16px">
+    <div class="cp-row" style="color: var(--cp-text-dim); font-size: 11.5px; gap: 16px">
+      <span>配置版本：{{ overview?.configVersion ?? "—" }}（写入后各实例 ≤3 秒热加载）</span>
+      <span>数据保留：请求日志 {{ overview?.retention?.logRetentionDays ?? "—" }} 天 · 对话采样 {{ overview?.retention?.conversationRetentionDays ?? "—" }} 天</span>
+    </div>
+
+    <div class="cp-grid cp-grid-2">
       <div class="cp-card">
         <div class="cp-card-head">
           <div>
@@ -213,12 +223,12 @@ onMounted(load);
         <BarChart
           :points="series.map((s) => ({ label: s.label, value: s.tokens }))"
           :height="180"
-          color="#35c07d"
+          color="#16a34a"
         />
       </div>
     </div>
 
-    <div class="cp-card" style="margin-top: 16px">
+    <div class="cp-card">
       <div class="cp-card-head">
         <div>
           <h3>分模型指标</h3>
@@ -244,7 +254,7 @@ onMounted(load);
       </el-table>
     </div>
 
-    <div class="cp-grid cp-grid-2" style="margin-top: 16px">
+    <div class="cp-grid cp-grid-2">
       <div class="cp-card">
         <div class="cp-card-head">
           <div>
@@ -297,36 +307,29 @@ onMounted(load);
             <div class="value">{{ overview?.inventory.providers ?? 0 }}</div>
             <div class="hint">启用 {{ overview?.inventory.providersEnabled ?? 0 }}</div>
           </div>
-          <div class="cp-stat">
+          <div class="cp-stat violet">
             <div class="label">模型实例</div>
             <div class="value">{{ overview?.inventory.models ?? 0 }}</div>
             <div class="hint">启用 {{ overview?.inventory.modelsEnabled ?? 0 }}</div>
           </div>
-          <div class="cp-stat">
+          <div class="cp-stat green">
             <div class="label">API 密钥</div>
             <div class="value">{{ overview?.inventory.keys ?? 0 }}</div>
             <div class="hint">不含已吊销</div>
           </div>
         </div>
-        <div style="margin-top: 12px; color: var(--cp-text-dim); font-size: 12px; line-height: 1.9">
-          <div>配置版本：{{ overview?.configVersion ?? "—" }}（写入后各实例 ≤3 秒热加载）</div>
+        <div class="cp-grid cp-grid-2" style="margin-top: 14px; font-size: 12px; color: var(--cp-text-dim)">
           <div>配置重载次数：{{ overview?.backgroundJobs?.configReloads ?? "—" }}</div>
           <div>健康检查轮次：{{ overview?.backgroundJobs?.healthChecks ?? "—" }}</div>
           <div>累计触发告警：{{ overview?.backgroundJobs?.alertsFired ?? "—" }}</div>
           <div>最近账单滚动：{{ overview?.backgroundJobs?.lastRollup ?? "—" }}</div>
-          <div>
-            数据保留：请求日志 {{ overview?.retention?.logRetentionDays ?? "—" }} 天 ·
-            对话采样 {{ overview?.retention?.conversationRetentionDays ?? "—" }} 天
-          </div>
-          <div>
-            累计清理：{{ fmt(overview?.backgroundJobs?.purgedRows) }} 行 ·
-            最近一次 {{ overview?.backgroundJobs?.lastPurge ?? "—" }}
-          </div>
+          <div>累计清理：{{ fmt(overview?.backgroundJobs?.purgedRows) }} 行</div>
+          <div>最近一次清理：{{ overview?.backgroundJobs?.lastPurge ?? "—" }}</div>
         </div>
       </div>
     </div>
 
-    <div class="cp-card" style="margin-top: 16px">
+    <div class="cp-card">
       <div class="cp-card-head">
         <div>
           <h3>最近告警</h3>

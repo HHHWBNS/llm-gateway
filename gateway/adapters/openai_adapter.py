@@ -29,6 +29,10 @@ _PASSTHROUGH_KEYS = (
     "tool_choice",
     "parallel_tool_calls",
     "reasoning_effort",
+    # 思考开关：不同上游使用不同字段（Qwen 系 enable_thinking，GLM 系 thinking）。
+    # 调用方（如 agent-backend-ts）会按模型名注入，不能吞掉，否则深度思考开关失效。
+    "enable_thinking",
+    "thinking",
     "logprobs",
     "top_logprobs",
 )

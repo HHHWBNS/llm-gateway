@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS gw_model (
   supports_tools    INTEGER,
   tools_probe_at    TEXT,
   tools_probe_error TEXT,
+  capabilities_json TEXT,
   created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (provider_id, model_name)

@@ -3,6 +3,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   api,
+  type CapabilityEntry,
+  type CapabilityProbeBatch,
+  type CapabilityProbeResponse,
   type ImportResult,
   type ModelInstance,
   type Paged,
@@ -11,8 +14,6 @@ import {
   type Provider,
   type ProviderPreset,
   type QuickAddResult,
-  type ToolsProbeBatch,
-  type ToolsProbeResult,
 } from '../api'
 import { showToast, state } from '../store'
 
@@ -21,6 +22,22 @@ const models = ref<ModelInstance[]>([])
 const plugins = ref<PluginInfo[]>([])
 const loading = ref(false)
 const canWrite = computed(() => state.permissions.includes('model.write'))
+const providerKeyword = ref('')
+const modelKeyword = ref('')
+const filteredProviders = computed(() => {
+  const kw = providerKeyword.value.trim().toLowerCase()
+  if (!kw) return providers.value
+  return providers.value.filter((p) =>
+    [p.name, p.pluginName, p.baseUrl, p.remark ?? ''].some((text) => text.toLowerCase().includes(kw)),
+  )
+})
+const filteredModels = computed(() => {
+  const kw = modelKeyword.value.trim().toLowerCase()
+  if (!kw) return models.value
+  return models.value.filter((m) =>
+    [m.modelName, m.upstreamModel, m.providerName].some((text) => text.toLowerCase().includes(kw)),
+  )
+})
 
 /** 插件默认上游地址 —— 用来省掉「去翻文档记 baseUrl」。
     来源是后端 `/plugins` 里各适配器自己声明的 defaultBaseUrl，不在这里硬编码。 */
@@ -37,8 +54,6 @@ const quick = reactive({
   apiKey: '',
   name: '',
   models: [] as string[],
-  priceIn: 0,
-  priceOut: 0,
 })
 const quickProbing = ref(false)
 const quickSaving = ref(false)
@@ -72,7 +87,7 @@ async function openQuick(): Promise<void> {
 async function quickFetchModels(): Promise<void> {
   const preset = currentPreset()
   if (!quick.baseUrl) {
-    showToast('先选一家上游（或填地址）')
+    showToast('先选一家上游（或填地址）', 'warning')
     return
   }
   quickProbing.value = true
@@ -88,7 +103,7 @@ async function quickFetchModels(): Promise<void> {
       quick.models = quickProbe.value.models.slice(0, 1)
     }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '拉取失败')
+    showToast(exc instanceof Error ? exc.message : '拉取失败', 'error')
   } finally {
     quickProbing.value = false
   }
@@ -96,7 +111,7 @@ async function quickFetchModels(): Promise<void> {
 
 async function quickSave(): Promise<void> {
   if (!quick.models.length) {
-    showToast('至少选一个模型')
+    showToast('至少选一个模型', 'warning')
     return
   }
   quickSaving.value = true
@@ -109,8 +124,6 @@ async function quickSave(): Promise<void> {
       baseUrl: quick.baseUrl,
       apiKey: quick.apiKey || undefined,
       models: quick.models,
-      priceIn: quick.priceIn,
-      priceOut: quick.priceOut,
     })
     const parts = [`已接入「${result.provider.name}」，建了 ${result.createdCount} 个模型`]
     if (result.skipped.length) parts.push(`跳过 ${result.skipped.length} 个已存在`)
@@ -118,7 +131,7 @@ async function quickSave(): Promise<void> {
     quickDialog.value = false
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '接入失败')
+    showToast(exc instanceof Error ? exc.message : '接入失败', 'error')
   } finally {
     quickSaving.value = false
   }
@@ -132,7 +145,7 @@ const providerForm = reactive({
   plugin: 'openai',
   baseUrl: '',
   apiKey: '',
-  timeoutMs: 60000,
+  timeoutMs: 300000,
   connectMs: 10000,
   maxConns: 64,
   enabled: true,
@@ -159,7 +172,7 @@ const probeResult = ref<ProbeResult | null>(null)
 
 async function probeProvider(): Promise<void> {
   if (!providerForm.baseUrl) {
-    showToast('先填上游地址（或点右边的「用默认地址」）')
+    showToast('先填上游地址（或点右边的「用默认地址」）', 'warning')
     return
   }
   probing.value = true
@@ -175,10 +188,10 @@ async function probeProvider(): Promise<void> {
     if (probeResult.value.ok) {
       showToast(`连通正常，发现 ${probeResult.value.count} 个模型（${probeResult.value.latencyMs}ms）`)
     } else {
-      showToast('探测失败，看下面的原因')
+      showToast('探测失败，看下面的原因', 'warning')
     }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '探测失败')
+    showToast(exc instanceof Error ? exc.message : '探测失败', 'error')
   } finally {
     probing.value = false
   }
@@ -191,7 +204,7 @@ function openProvider(row?: Provider): void {
   providerForm.baseUrl = row?.baseUrl ?? defaultBaseUrl(providerForm.plugin)
   baseUrlTouched.value = Boolean(row?.baseUrl)
   providerForm.apiKey = ''
-  providerForm.timeoutMs = row?.timeoutMs ?? 60000
+  providerForm.timeoutMs = row?.timeoutMs ?? 300000
   providerForm.connectMs = row?.connectMs ?? 10000
   providerForm.maxConns = row?.maxConns ?? 64
   providerForm.enabled = row?.enabled ?? true
@@ -220,7 +233,7 @@ async function saveProvider(): Promise<void> {
     showToast('供应商已保存')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '保存失败')
+    showToast(exc instanceof Error ? exc.message : '保存失败', 'error')
   }
 }
 
@@ -234,7 +247,7 @@ async function removeProvider(row: Provider): Promise<void> {
     showToast(`已删除（连带 ${result.deletedModels} 条模型实例，配置版本 → ${result.configVersion}）`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '删除失败')
+    showToast(exc instanceof Error ? exc.message : '删除失败', 'error')
   }
 }
 
@@ -246,7 +259,7 @@ async function checkHealth(row: Provider): Promise<void> {
     showToast(`健康检查：${healthLabel(result.state)}${result.error ? `（${result.error}）` : ''}`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '健康检查失败')
+    showToast(exc instanceof Error ? exc.message : '健康检查失败', 'error')
   }
 }
 
@@ -257,7 +270,7 @@ async function healthCheckAll(): Promise<void> {
     showToast(`已探活 ${result.total} 个启用供应商，其中 ${result.healthy} 个正常`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '批量健康检查失败')
+    showToast(exc instanceof Error ? exc.message : '批量健康检查失败', 'error')
   }
 }
 
@@ -267,7 +280,7 @@ const importProviderId = ref(0)
 const importProbe = ref<ProbeResult | null>(null)
 const importSelected = ref<string[]>([])
 const importBusy = ref(false)
-const importDefaults = reactive({ priority: 100, weight: 100, priceIn: 0, priceOut: 0 })
+const importDefaults = reactive({ priority: 100, weight: 100 })
 
 /** 打开导入对话框：选了供应商就立刻探一次，省掉一次点击 */
 async function openImport(providerId?: number): Promise<void> {
@@ -276,15 +289,13 @@ async function openImport(providerId?: number): Promise<void> {
   importProbe.value = null
   importDefaults.priority = 100
   importDefaults.weight = 100
-  importDefaults.priceIn = 0
-  importDefaults.priceOut = 0
   importDialog.value = true
   if (importProviderId.value) await probeForImport()
 }
 
 async function probeForImport(): Promise<void> {
   if (!importProviderId.value) {
-    showToast('先选一个供应商')
+    showToast('先选一个供应商', 'warning')
     return
   }
   importBusy.value = true
@@ -306,7 +317,7 @@ async function probeForImport(): Promise<void> {
       importSelected.value = importProbe.value.models.filter((name) => !known.has(name))
     }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '拉取失败')
+    showToast(exc instanceof Error ? exc.message : '拉取失败', 'error')
   } finally {
     importBusy.value = false
   }
@@ -314,7 +325,7 @@ async function probeForImport(): Promise<void> {
 
 async function doImport(): Promise<void> {
   if (!importSelected.value.length) {
-    showToast('先勾选要导入的模型')
+    showToast('先勾选要导入的模型', 'warning')
     return
   }
   importBusy.value = true
@@ -324,8 +335,6 @@ async function doImport(): Promise<void> {
       upstreamModels: importSelected.value,
       priority: importDefaults.priority,
       weight: importDefaults.weight,
-      priceIn: importDefaults.priceIn,
-      priceOut: importDefaults.priceOut,
     })
     const parts = [`已建 ${result.createdCount} 条`]
     if (result.skipped.length) parts.push(`跳过已存在 ${result.skipped.length} 条`)
@@ -334,7 +343,7 @@ async function doImport(): Promise<void> {
     importDialog.value = false
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '导入失败')
+    showToast(exc instanceof Error ? exc.message : '导入失败', 'error')
   } finally {
     importBusy.value = false
   }
@@ -351,8 +360,6 @@ const modelForm = reactive({
   priority: 100,
   enabled: true,
   supportsStream: true,
-  priceIn: 0,
-  priceOut: 0,
 })
 
 /** 模型表单里的「上游有哪些模型」下拉：按需拉取，不拉就一直空着 */
@@ -365,7 +372,7 @@ const modelNameTouched = ref(false)
 async function fetchUpstreamForModelForm(): Promise<void> {
   const provider = providers.value.find((p) => p.id === modelForm.providerId)
   if (!provider) {
-    showToast('先选供应商')
+    showToast('先选供应商', 'warning')
     return
   }
   upstreamFetching.value = true
@@ -380,10 +387,10 @@ async function fetchUpstreamForModelForm(): Promise<void> {
       showToast(`拉到 ${result.count} 个模型，点「上游模型名」下拉选一个`)
     } else {
       upstreamOptions.value = []
-      showToast(`拉不到清单：${result.error ?? '未知原因'}（可以手工填模型名）`)
+      showToast(`拉不到清单：${result.error ?? '未知原因'}（可以手工填模型名）`, 'warning')
     }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '拉取失败')
+    showToast(exc instanceof Error ? exc.message : '拉取失败', 'error')
   } finally {
     upstreamFetching.value = false
   }
@@ -410,50 +417,110 @@ function onModelNameTyped(): void {
 }
 
 /* ---------------- 能力探测：能不能被「强制函数调用」的调用方用 ---------------- */
-const probingId = ref<number | null>(null)
-const probingAll = ref(false)
+const CAPABILITY_META = [
+  { key: 'chat', label: '对话' },
+  { key: 'stream', label: '流式' },
+  { key: 'tools', label: '工具' },
+  { key: 'tools_auto', label: '自动工具' },
+  { key: 'reasoning', label: '推理' },
+  { key: 'json', label: 'JSON' },
+  { key: 'vision', label: '视觉' },
+] as const
 
-function toolsLabel(value: boolean | null): string {
-  if (value === true) return '支持'
-  if (value === false) return '不支持'
-  return '未探测'
+const capabilityProbingId = ref<number | null>(null)
+const capabilityProbingAll = ref(false)
+const capabilityDialog = ref(false)
+const capabilityModel = ref<ModelInstance | null>(null)
+
+function capEntry(row: ModelInstance, key: string): CapabilityEntry | null {
+  const entry = row.capabilities?.results?.[key]
+  if (entry) return entry
+  // 兼容旧版只探测过强制函数调用的数据
+  if (key === 'tools' && row.supportsTools !== null && row.supportsTools !== undefined) {
+    return {
+      status: row.supportsTools ? 'supported' : 'unsupported',
+      detail: row.toolsProbeError,
+      latencyMs: null,
+    }
+  }
+  return null
 }
 
-function toolsTag(value: boolean | null): string {
-  if (value === true) return 'ok'
-  if (value === false) return 'err'
-  return 'dim'
+function capStatusLabel(entry: CapabilityEntry | null): string {
+  if (!entry) return '未探测'
+  if (entry.status === 'supported') return '支持'
+  if (entry.status === 'unsupported') return '不支持'
+  return '无法判定'
+}
+
+function capClass(entry: CapabilityEntry | null): string {
+  if (!entry) return 'dim'
+  if (entry.status === 'supported') return 'ok'
+  if (entry.status === 'unsupported') return 'err'
+  return 'warn'
+}
+
+function capTitle(row: ModelInstance, label: string, key: string): string {
+  const entry = capEntry(row, key)
+  const parts = [`${label}：${capStatusLabel(entry)}`]
+  if (entry?.detail) parts.push(entry.detail)
+  if (entry?.latencyMs !== null && entry?.latencyMs !== undefined) {
+    parts.push(`${entry.latencyMs}ms`)
+  }
+  return parts.join(' · ')
+}
+
+const capabilityRows = computed(() => {
+  const row = capabilityModel.value
+  if (!row) return []
+  return CAPABILITY_META.map((item) => ({
+    ...item,
+    entry: capEntry(row, item.key),
+  }))
+})
+
+function openCapabilityDetail(row: ModelInstance): void {
+  capabilityModel.value = row
+  capabilityDialog.value = true
 }
 
 async function probeOneModel(row: ModelInstance): Promise<void> {
-  probingId.value = row.id
+  capabilityProbingId.value = row.id
   try {
-    const result = await api.post<ToolsProbeResult>(`/admin/v1/models/${row.id}/tools-probe`)
-    if (result.supportsTools === true) {
-      showToast(`「${result.modelName}」支持强制函数调用`)
-    } else if (result.supportsTools === false) {
-      showToast(`「${result.modelName}」不能用于强制函数调用：${result.detail ?? ''}`)
-    } else {
-      showToast(`「${result.modelName}」无法判定：${result.detail ?? ''}`)
-    }
+    const result = await api.post<CapabilityProbeResponse>(
+      `/admin/v1/models/${row.id}/capability-probe`,
+    )
+    const results = result.capabilities?.results ?? {}
+    const supported = CAPABILITY_META.filter(
+      (item) => results[item.key]?.status === 'supported',
+    ).map((item) => item.label)
+    showToast(
+      `「${result.modelName}」探测完成：${supported.length ? `支持 ${supported.join('、')}` : '暂无确认支持项'}`,
+      supported.length ? 'success' : 'warning',
+    )
     await load()
+    const fresh = models.value.find((item) => item.id === row.id)
+    if (fresh && capabilityDialog.value && capabilityModel.value?.id === row.id) {
+      capabilityModel.value = fresh
+    }
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '探测失败')
+    showToast(exc instanceof Error ? exc.message : '能力探测失败', 'error')
   } finally {
-    probingId.value = null
+    capabilityProbingId.value = null
   }
 }
 
 async function probeAllModels(): Promise<void> {
-  probingAll.value = true
+  capabilityProbingAll.value = true
   try {
-    const result = await api.post<ToolsProbeBatch>('/admin/v1/models/tools-probe')
-    showToast(`探测 ${result.total} 个模型，其中 ${result.usable} 个能用于强制函数调用`)
+    const result = await api.post<CapabilityProbeBatch>('/admin/v1/models/capability-probe')
+    const chatSupported = result.summary?.chat?.supported ?? 0
+    showToast(`已探测 ${result.total} 个模型，对话可用 ${chatSupported} 个`, 'info')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '批量探测失败')
+    showToast(exc instanceof Error ? exc.message : '批量能力探测失败', 'error')
   } finally {
-    probingAll.value = false
+    capabilityProbingAll.value = false
   }
 }
 
@@ -468,8 +535,6 @@ function openModel(row?: ModelInstance): void {
   modelForm.priority = row?.priority ?? 100
   modelForm.enabled = row?.enabled ?? true
   modelForm.supportsStream = row?.supportsStream ?? true
-  modelForm.priceIn = row?.priceIn ?? 0
-  modelForm.priceOut = row?.priceOut ?? 0
   upstreamOptions.value = []
   modelDialog.value = true
 }
@@ -480,7 +545,7 @@ async function saveModel(): Promise<void> {
     modelForm.modelName = modelForm.upstreamModel
   }
   if (!modelForm.modelName.trim()) {
-    showToast('对外模型名不能为空')
+    showToast('对外模型名不能为空', 'warning')
     return
   }
   // 改已有实例的对外名 = 打断所有调用方，必须让人确认而不是顺手改掉
@@ -505,7 +570,7 @@ async function saveModel(): Promise<void> {
     showToast('模型实例已保存')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '保存失败')
+    showToast(exc instanceof Error ? exc.message : '保存失败', 'error')
   }
 }
 
@@ -516,7 +581,7 @@ async function removeModel(row: ModelInstance): Promise<void> {
     showToast('已删除')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '删除失败')
+    showToast(exc instanceof Error ? exc.message : '删除失败', 'error')
   }
 }
 
@@ -554,7 +619,7 @@ async function load(): Promise<void> {
     models.value = modelPage.items
     plugins.value = await api.get<PluginInfo[]>('/admin/v1/plugins')
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -565,21 +630,26 @@ onMounted(load)
 
 <template>
   <div>
+    <div class="cp-page-head">
+      <div>
+        <h2>模型管理</h2>
+        <p>配置上游连接与对外模型；同名多实例按优先级故障转移，同优先级内按权重平滑轮询。</p>
+      </div>
+      <div class="cp-page-actions">
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button v-if="canWrite" size="small" @click="healthCheckAll">批量健康检查</el-button>
+        <el-button v-if="canWrite" size="small" type="primary" @click="openQuick">
+          快速接入（填密钥 + 选模型）
+        </el-button>
+        <el-button v-if="canWrite" size="small" @click="openImport()">从上游导入模型</el-button>
+        <el-button v-if="canWrite" size="small" plain @click="openModel()">高级：手动加模型实例</el-button>
+      </div>
+    </div>
+
     <div class="cp-notice info">
       模型是「对外模型名 × 供应商」的一条调度记录：同一个对外名挂多个供应商 =
       多条实例，网关按 <strong>优先级升序</strong> 故障转移、同优先级内按
       <strong>权重</strong> 平滑轮询。权重填 0 表示该实例不参与调度（临时摘除而不删配置）。
-    </div>
-
-    <div class="cp-toolbar">
-      <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      <div class="cp-spacer" />
-      <el-button v-if="canWrite" size="small" @click="healthCheckAll">批量健康检查</el-button>
-      <el-button v-if="canWrite" size="small" type="primary" @click="openQuick">
-        快速接入（填密钥 + 选模型）
-      </el-button>
-      <el-button v-if="canWrite" size="small" @click="openImport()">从上游导入模型</el-button>
-      <el-button v-if="canWrite" size="small" plain @click="openModel()">高级：手动加模型实例</el-button>
     </div>
 
     <div class="cp-card">
@@ -588,34 +658,48 @@ onMounted(load)
           <h3>供应商（上游连接）</h3>
           <div class="desc">地址 + 密钥 + 适配器插件 + 超时 + 并发上限；密钥只写入不回显</div>
         </div>
+        <el-input
+          v-model="providerKeyword"
+          placeholder="搜索供应商..."
+          size="small"
+          clearable
+          style="width: 200px"
+        />
       </div>
-      <el-table :data="providers" size="small" empty-text="还没有供应商，先新增一个">
-        <el-table-column prop="name" label="标识" min-width="130" />
-        <el-table-column prop="plugin" label="插件" width="100" />
-        <el-table-column prop="baseUrl" label="上游地址" min-width="220" />
-        <el-table-column label="密钥" width="100">
+      <el-table
+        :data="filteredProviders"
+        size="small"
+        v-loading="loading"
+        empty-text="还没有供应商，先新增一个"
+      >
+        <el-table-column prop="name" label="标识" width="140" show-overflow-tooltip />
+        <el-table-column prop="plugin" label="插件" width="90" show-overflow-tooltip />
+        <el-table-column prop="baseUrl" label="上游地址" min-width="260" show-overflow-tooltip />
+        <el-table-column label="密钥" width="130">
           <template #default="{ row }">
-            <span class="cp-tag" :class="row.hasApiKey ? 'ok' : 'dim'">
-              {{ row.hasApiKey ? row.apiKeyMask || '已配置' : '无' }}
+            <span v-if="row.hasApiKey" class="cp-key-cell">
+              <span class="cp-tag ok">已配置</span>
+              <span class="cp-key-tail">…{{ (row.apiKeyMask || '').slice(-4) }}</span>
             </span>
+            <span v-else class="cp-tag dim">未配置</span>
           </template>
         </el-table-column>
-        <el-table-column label="模型实例" width="90">
+        <el-table-column label="模型实例" width="84" align="right">
           <template #default="{ row }">{{ row.modelCount }}</template>
         </el-table-column>
-        <el-table-column label="启用" width="80">
+        <el-table-column label="启用" width="72">
           <template #default="{ row }">
             <span class="cp-tag" :class="row.enabled ? 'ok' : 'dim'">{{ row.enabled ? '是' : '否' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="健康" width="110">
+        <el-table-column label="健康" width="84">
           <template #default="{ row }">
             <span class="cp-tag" :class="healthTag(row.healthState)">
               {{ healthLabel(row.healthState) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button v-if="canWrite" link size="small" @click="openProvider(row)">编辑</el-button>
             <el-button v-if="canWrite" link size="small" @click="checkHealth(row)">探活</el-button>
@@ -629,58 +713,67 @@ onMounted(load)
       <div class="cp-card-head">
         <div>
           <h3>模型实例</h3>
-          <div class="desc">优先级越小越先尝试；权重决定同优先级内的分流比例</div>
+          <div class="desc">
+            优先级越小越先尝试；权重决定同优先级内的分流比例。能力标签：绿=支持，红=不支持，黄=无法判定，灰=未探测
+          </div>
         </div>
-        <el-button
-          v-if="canWrite"
-          size="small"
-          :loading="probingAll"
-          @click="probeAllModels"
-        >
-          批量探测函数调用能力
-        </el-button>
+        <div class="cp-row">
+          <el-input
+            v-model="modelKeyword"
+            placeholder="搜索模型 / 供应商..."
+            size="small"
+            clearable
+            style="width: 210px"
+          />
+          <el-button
+            v-if="canWrite"
+            size="small"
+            :loading="capabilityProbingAll"
+            @click="probeAllModels"
+          >
+            批量探测能力
+          </el-button>
+        </div>
       </div>
-      <el-table :data="models" size="small" empty-text="还没有模型实例">
-        <el-table-column prop="modelName" label="对外模型名" min-width="150" />
-        <el-table-column prop="providerName" label="供应商" min-width="120" />
-        <el-table-column prop="upstreamModel" label="上游模型名" min-width="150" />
-        <el-table-column prop="priority" label="优先级" width="80" />
-        <el-table-column prop="weight" label="权重" width="80" />
-        <el-table-column label="单价(元/千token)" width="150">
-          <template #default="{ row }">入 {{ row.priceIn }} / 出 {{ row.priceOut }}</template>
-        </el-table-column>
-        <el-table-column label="流式" width="70">
+      <el-table :data="filteredModels" size="small" v-loading="loading" empty-text="还没有模型实例">
+        <el-table-column prop="modelName" label="对外模型名" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="providerName" label="供应商" width="110" show-overflow-tooltip />
+        <el-table-column prop="upstreamModel" label="上游模型名" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="priority" label="优先级" width="76" align="right" />
+        <el-table-column prop="weight" label="权重" width="70" align="right" />
+        <el-table-column label="能力探测" min-width="260">
           <template #default="{ row }">
-            <span class="cp-tag" :class="row.supportsStream ? 'ok' : 'dim'">
-              {{ row.supportsStream ? '支持' : '否' }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="函数调用" width="110">
-          <template #default="{ row }">
-            <span
-              class="cp-tag"
-              :class="toolsTag(row.supportsTools)"
-              :title="row.toolsProbeError || '能用于需要强制函数调用（tool_choice）的调用方'"
+            <div
+              class="cp-cap-cell"
+              title="点击查看能力详情"
+              @click="openCapabilityDetail(row)"
             >
-              {{ toolsLabel(row.supportsTools) }}
-            </span>
+              <span
+                v-for="item in CAPABILITY_META"
+                :key="item.key"
+                class="cp-cap-tag"
+                :class="capClass(capEntry(row, item.key))"
+                :title="capTitle(row, item.label, item.key)"
+              >
+                {{ item.label }}
+              </span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="健康" width="100">
+        <el-table-column label="健康" width="80">
           <template #default="{ row }">
             <span class="cp-tag" :class="healthTag(row.healthState)">
               {{ healthLabel(row.healthState) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="canWrite"
               link
               size="small"
-              :loading="probingId === row.id"
+              :loading="capabilityProbingId === row.id"
               @click="probeOneModel(row)"
             >
               探测能力
@@ -820,14 +913,6 @@ onMounted(load)
           <el-input-number v-model="modelForm.weight" :min="0" :max="100000" />
           <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">0 = 不参与调度</span>
         </el-form-item>
-        <el-form-item label="输入单价">
-          <el-input-number v-model="modelForm.priceIn" :min="0" :precision="4" :step="0.1" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">元/千 token</span>
-        </el-form-item>
-        <el-form-item label="输出单价">
-          <el-input-number v-model="modelForm.priceOut" :min="0" :precision="4" :step="0.1" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">元/千 token</span>
-        </el-form-item>
         <el-form-item label="支持流式">
           <el-switch v-model="modelForm.supportsStream" />
         </el-form-item>
@@ -887,7 +972,7 @@ onMounted(load)
           <div style="width: 100%">
             <div style="margin-bottom: 6px; font-size: 12px; color: var(--cp-text-dim)">
               上游共 {{ quickProbe.count }} 个。勾选的会各建一条模型实例，
-              「对外模型名」与上游名相同，之后可在列表里改成别名或补单价。
+              「对外模型名」与上游名相同，之后可在列表里改成别名。
             </div>
             <el-checkbox-group v-model="quick.models">
               <div style="display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 220px; overflow: auto">
@@ -900,13 +985,6 @@ onMounted(load)
         </el-form-item>
         <el-form-item label="供应商名">
           <el-input v-model="quick.name" placeholder="留空自动按上游命名（重名会自动加后缀）" />
-        </el-form-item>
-        <el-form-item label="单价（可选）">
-          <div class="cp-row" style="gap: 10px">
-            <span>入 <el-input-number v-model="quick.priceIn" :min="0" :precision="4" size="small" style="width: 110px" /></span>
-            <span>出 <el-input-number v-model="quick.priceOut" :min="0" :precision="4" size="small" style="width: 110px" /></span>
-            <span style="color: var(--cp-text-dim); font-size: 12px">元/千 token，只影响账单估算</span>
-          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -949,7 +1027,7 @@ onMounted(load)
           <div style="width: 100%">
             <div style="margin-bottom: 6px; font-size: 12px; color: var(--cp-text-dim)">
               上游共 {{ importProbe.count }} 个；已建过的会自动跳过。对外模型名默认与上游相同，
-              导入后可以在列表里逐条改成别名或补单价。
+              导入后可以在列表里逐条改成别名。
             </div>
             <el-checkbox-group v-model="importSelected">
               <div style="display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 240px; overflow: auto">
@@ -965,8 +1043,6 @@ onMounted(load)
           <div class="cp-row" style="gap: 10px; flex-wrap: wrap">
             <span>优先级 <el-input-number v-model="importDefaults.priority" :min="1" size="small" style="width: 100px" /></span>
             <span>权重 <el-input-number v-model="importDefaults.weight" :min="0" size="small" style="width: 100px" /></span>
-            <span>入单价 <el-input-number v-model="importDefaults.priceIn" :min="0" :precision="4" size="small" style="width: 110px" /></span>
-            <span>出单价 <el-input-number v-model="importDefaults.priceOut" :min="0" :precision="4" size="small" style="width: 110px" /></span>
           </div>
         </el-form-item>
       </el-form>
@@ -980,6 +1056,60 @@ onMounted(load)
         >
           导入选中的 {{ importSelected.length }} 个模型
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 能力探测详情 -->
+    <el-dialog v-model="capabilityDialog" title="模型能力详情" width="640">
+      <template v-if="capabilityModel">
+        <div class="cp-cap-detail-head">
+          <div>
+            <strong>{{ capabilityModel.modelName }}</strong>
+            <span>上游模型：{{ capabilityModel.upstreamModel }} · 供应商：{{ capabilityModel.providerName }}</span>
+          </div>
+          <div class="cp-row">
+            <span class="cp-field-help">
+              {{
+                capabilityModel.capabilities?.probedAt
+                  ? `最近探测：${capabilityModel.capabilities.probedAt}`
+                  : '尚未探测'
+              }}
+            </span>
+            <el-button
+              v-if="canWrite"
+              size="small"
+              :loading="capabilityProbingId === capabilityModel.id"
+              @click="probeOneModel(capabilityModel)"
+            >
+              重新探测
+            </el-button>
+          </div>
+        </div>
+        <el-table :data="capabilityRows" size="small" empty-text="没有探测结果">
+          <el-table-column prop="label" label="能力项" width="100" />
+          <el-table-column label="结论" width="96">
+            <template #default="{ row }">
+              <span class="cp-cap-tag" :class="capClass(row.entry)">
+                {{ capStatusLabel(row.entry) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="260">
+            <template #default="{ row }">{{ row.entry?.detail || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="耗时" width="80">
+            <template #default="{ row }">
+              {{ row.entry?.latencyMs !== null && row.entry?.latencyMs !== undefined ? `${row.entry.latencyMs} ms` : '—' }}
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="cp-field-help" style="margin-top: 10px">
+          探测会向该上游模型发送最小真实请求；推理探测会尝试开启思考并消耗少量 token。
+          401/403/429/网络异常标记为“无法判定”，不当作“不支持”。
+        </div>
+      </template>
+      <template #footer>
+        <el-button type="primary" @click="capabilityDialog = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>

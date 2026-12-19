@@ -113,8 +113,8 @@ class Settings(BaseModel):
     rate_limit_memory_fallback: bool = True
 
     # ---------------- 网关行为 ----------------
-    # 上游默认超时
-    upstream_timeout_ms: int = 60_000
+    # 上游默认超时（长回答/推理模型可能需要数分钟；与 agent 侧 300s 默认值对齐）
+    upstream_timeout_ms: int = 300_000
     upstream_connect_ms: int = 10_000
 
     # 客户端断开后，等待上游响应收尾的宽限时间（秒），到期强制取消
@@ -122,6 +122,11 @@ class Settings(BaseModel):
 
     # 故障转移：单请求最多尝试几个候选
     max_failover_attempts: int = 3
+    # 同候选内的瞬态错误重试次数（0 = 不重试，直接换下一个候选）。
+    # 只对 429 / 5xx / 网络超时这类可恢复错误生效，4xx 不重试。
+    retry_limit: int = 0
+    # 同候选重试前的等待基数（毫秒）；第 n 次重试等待 n * retry_backoff_ms
+    retry_backoff_ms: int = 300
     # 候选熔断：连续失败多少次后熔断
     breaker_failure_threshold: int = 5
     # 熔断冷却秒数
@@ -159,8 +164,8 @@ class Settings(BaseModel):
     # 分批删），跑得勤一点可以让单次删除量更小、更不容易撞上业务高峰。
     retention_interval_sec: float = 6 * 3600.0
 
-    # 单次请求体上限（字节）
-    max_request_bytes: int = 2 * 1024 * 1024
+    # 单次请求体上限（字节）；20MB 容纳带 base64 图片的多模态消息
+    max_request_bytes: int = 20 * 1024 * 1024
 
     # ---------------- 管理面（/admin/v1/*） ----------------
     admin_prefix: str = "/admin/v1"
@@ -181,6 +186,9 @@ class Settings(BaseModel):
     # 多实例必须显式配同一个值，否则各实例签发的 token 互不认
     admin_token_secret: str = secrets.token_urlsafe(32)
     admin_token_ttl_sec: int = 8 * 3600
+    # 仅限本机开发的控制台免登录开关；默认关闭。开启后管理面以 local-admin 超级管理员身份工作，
+    # 且只在管理面绑定回环地址时生效（生产不要打开）。
+    admin_auth_disabled: bool = False
     # 首次启动若无管理员则创建；密码留空则随机生成并只在启动日志输出一次。
     #
     # `bootstrap_admin_enabled=False` 表示**不自动建号**（适合「管理员由人预先建好」
@@ -246,6 +254,8 @@ def load_settings(*, env_file: Path | None = None, load_dotenv: bool = True) -> 
     s.upstream_connect_ms = _env_int("GW_UPSTREAM_CONNECT_MS", s.upstream_connect_ms)
     s.client_abort_grace_sec = _env_float("GW_CLIENT_ABORT_GRACE_SEC", s.client_abort_grace_sec)
     s.max_failover_attempts = _env_int("GW_MAX_FAILOVER_ATTEMPTS", s.max_failover_attempts)
+    s.retry_limit = max(0, _env_int("GW_RETRY_LIMIT", s.retry_limit))
+    s.retry_backoff_ms = max(0, _env_int("GW_RETRY_BACKOFF_MS", s.retry_backoff_ms))
     s.breaker_failure_threshold = _env_int(
         "GW_BREAKER_FAILURE_THRESHOLD", s.breaker_failure_threshold
     )
@@ -267,7 +277,7 @@ def load_settings(*, env_file: Path | None = None, load_dotenv: bool = True) -> 
         "GW_METRICS_FLUSH_INTERVAL_SEC", s.metrics_flush_interval_sec
     )
     s.metrics_queue_max = _env_int("GW_METRICS_QUEUE_MAX", s.metrics_queue_max)
-    s.max_request_bytes = _env_int("GW_MAX_REQUEST_BYTES", 2 * 1024 * 1024)
+    s.max_request_bytes = _env_int("GW_MAX_REQUEST_BYTES", s.max_request_bytes)
 
     s.log_retention_days = _env_int("GW_LOG_RETENTION_DAYS", s.log_retention_days)
     s.conversation_retention_days = _env_int(
@@ -281,6 +291,7 @@ def load_settings(*, env_file: Path | None = None, load_dotenv: bool = True) -> 
     s.admin_host = _env("GW_ADMIN_HOST", s.admin_host) or s.admin_host
     s.admin_token_secret = _env("GW_ADMIN_TOKEN_SECRET", s.admin_token_secret) or s.admin_token_secret
     s.admin_token_ttl_sec = _env_int("GW_ADMIN_TOKEN_TTL_SEC", s.admin_token_ttl_sec)
+    s.admin_auth_disabled = _env_bool("GW_ADMIN_AUTH_DISABLED", s.admin_auth_disabled)
     s.bootstrap_admin_username = (
         _env("GW_BOOTSTRAP_ADMIN_USERNAME", s.bootstrap_admin_username) or s.bootstrap_admin_username
     )
