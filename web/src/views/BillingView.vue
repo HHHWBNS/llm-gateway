@@ -54,7 +54,7 @@ async function load(): Promise<void> {
     const eventPage = await api.get<Paged<AlertEvent>>('/admin/v1/alerts/events', { pageSize: 20 })
     events.value = eventPage.items
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -76,7 +76,7 @@ async function exportCsv(source: 'daily' | 'realtime'): Promise<void> {
     URL.revokeObjectURL(url)
     showToast(`已导出（${source === 'daily' ? '按天聚合口径' : '实时口径'}）`)
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '导出失败')
+    showToast(exc instanceof Error ? exc.message : '导出失败', 'error')
   }
 }
 
@@ -91,7 +91,7 @@ async function rollup(): Promise<void> {
     showToast(`已滚动最近 ${result.days} 天：写入 ${result.rows} 行聚合`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '滚动失败')
+    showToast(exc instanceof Error ? exc.message : '滚动失败', 'error')
   }
 }
 
@@ -110,7 +110,7 @@ async function saveRule(): Promise<void> {
     showToast('告警规则已创建')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '创建失败')
+    showToast(exc instanceof Error ? exc.message : '创建失败', 'error')
   }
 }
 
@@ -119,7 +119,7 @@ async function toggleRule(rule: AlertRule): Promise<void> {
     await api.patch(`/admin/v1/alerts/rules/${rule.id}`, { enabled: !rule.enabled })
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '更新失败')
+    showToast(exc instanceof Error ? exc.message : '更新失败', 'error')
   }
 }
 
@@ -129,17 +129,17 @@ async function deleteRule(rule: AlertRule): Promise<void> {
     await api.del(`/admin/v1/alerts/rules/${rule.id}`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '删除失败')
+    showToast(exc instanceof Error ? exc.message : '删除失败', 'error')
   }
 }
 
 async function evaluateNow(): Promise<void> {
   try {
     const result = await api.get<{ count: number; fired: unknown[] }>('/admin/v1/alerts/evaluate')
-    showToast(result.count ? `触发 ${result.count} 条告警` : '本次评估没有触发告警')
+    showToast(result.count ? `触发 ${result.count} 条告警` : '本次评估没有触发告警', result.count ? 'warning' : 'info')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '评估失败')
+    showToast(exc instanceof Error ? exc.message : '评估失败', 'error')
   }
 }
 
@@ -153,40 +153,45 @@ onMounted(load)
 
 <template>
   <div>
+    <div class="cp-page-head">
+      <div>
+        <h2>账单计量</h2>
+        <p>按区间查看请求量、Token、成本与配额占用，同时管理网关告警规则与告警事件。</p>
+      </div>
+      <div class="cp-page-actions">
+        <el-date-picker v-model="range.start" type="date" size="small" value-format="YYYY-MM-DD" placeholder="开始" style="width: 130px" />
+        <el-date-picker v-model="range.end" type="date" size="small" value-format="YYYY-MM-DD" placeholder="结束" style="width: 130px" />
+        <el-button size="small" :loading="loading" @click="load">查询</el-button>
+        <el-button size="small" @click="rollup">滚动聚合</el-button>
+        <el-button v-if="canExport" size="small" @click="exportCsv('realtime')">导出（实时口径）</el-button>
+        <el-button v-if="canExport" size="small" type="primary" @click="exportCsv('daily')">导出（账单口径）</el-button>
+      </div>
+    </div>
+
     <div class="cp-notice info">
       两套口径，页面上都要分得清：<strong>实时口径</strong>直接聚合日志副本（秒级可见），
       <strong>账单口径</strong>按天滚动聚合（导出用，避免全表扫明细）。两者同源、粒度不同。
     </div>
 
-    <div class="cp-toolbar">
-      <el-date-picker v-model="range.start" type="date" size="small" value-format="YYYY-MM-DD" placeholder="开始" />
-      <el-date-picker v-model="range.end" type="date" size="small" value-format="YYYY-MM-DD" placeholder="结束" />
-      <el-button size="small" :loading="loading" @click="load">查询</el-button>
-      <div class="cp-spacer" />
-      <el-button size="small" @click="rollup">滚动聚合</el-button>
-      <el-button v-if="canExport" size="small" @click="exportCsv('realtime')">导出（实时口径）</el-button>
-      <el-button v-if="canExport" size="small" type="primary" @click="exportCsv('daily')">导出（账单口径）</el-button>
-    </div>
-
-    <div class="cp-grid cp-grid-4">
+    <div class="cp-grid cp-grid-4" v-loading="loading">
       <div class="cp-stat">
         <div class="label">请求数（区间）</div>
         <div class="value">{{ fmt(realtime?.summary.requests) }}</div>
         <div class="hint">成功 {{ fmt(realtime?.summary.success) }} / 失败 {{ fmt(realtime?.summary.errors) }}</div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat violet">
         <div class="label">Token 总量</div>
         <div class="value">{{ fmt(realtime?.summary.totalTokens) }}</div>
         <div class="hint">
           输入 {{ fmt(realtime?.summary.promptTokens) }} / 输出 {{ fmt(realtime?.summary.completionTokens) }}
         </div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat amber">
         <div class="label">成本合计</div>
         <div class="value">¥{{ fmt(realtime?.summary.cost, 4) }}</div>
         <div class="hint">按模型登记单价估算（元）</div>
       </div>
-      <div class="cp-stat">
+      <div class="cp-stat green">
         <div class="label">本月</div>
         <div class="value" style="font-size: 18px">{{ monthly?.month ?? '—' }}</div>
         <div class="hint">
@@ -195,7 +200,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="cp-grid cp-grid-2" style="margin-top: 16px">
+    <div class="cp-grid cp-grid-2">
       <div class="cp-card">
         <div class="cp-card-head">
           <div>
@@ -205,7 +210,7 @@ onMounted(load)
         </div>
         <BarChart
           :points="(realtime?.byDay ?? []).map((d) => ({ label: d.statDate.slice(5), value: d.totalTokens }))"
-          color="#35c07d"
+          color="#16a34a"
         />
       </div>
       <div class="cp-card">
@@ -241,7 +246,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="cp-grid cp-grid-2" style="margin-top: 16px">
+    <div class="cp-grid cp-grid-2">
       <div class="cp-card">
         <div class="cp-card-head">
           <div>
@@ -306,7 +311,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="cp-card" style="margin-top: 16px">
+    <div class="cp-card">
       <div class="cp-card-head">
         <div>
           <h3>告警事件</h3>

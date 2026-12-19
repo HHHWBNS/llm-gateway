@@ -46,7 +46,7 @@ async function load(): Promise<void> {
     const modelPage = await api.get<Paged<ModelInstance>>('/admin/v1/models', { pageSize: 200 })
     models.value = modelPage.items
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -105,7 +105,7 @@ async function save(): Promise<void> {
     }
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '保存失败')
+    showToast(exc instanceof Error ? exc.message : '保存失败', 'error')
   }
 }
 
@@ -119,7 +119,7 @@ async function revoke(row: ApiKeyRow): Promise<void> {
     showToast(`已吊销并立即生效（逐出本实例缓存 ${result.evicted} 条，配置版本 → ${result.configVersion}）`)
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '吊销失败')
+    showToast(exc instanceof Error ? exc.message : '吊销失败', 'error')
   }
 }
 
@@ -130,7 +130,7 @@ async function resetQuota(row: ApiKeyRow): Promise<void> {
     showToast('已清零网关侧本月限流计数')
     await load()
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '操作失败')
+    showToast(exc instanceof Error ? exc.message : '操作失败', 'error')
   }
 }
 
@@ -140,7 +140,7 @@ async function copyKey(): Promise<void> {
     await navigator.clipboard.writeText(created.value.key)
     showToast('已复制到剪贴板')
   } catch {
-    showToast('浏览器拒绝了剪贴板访问，请手动复制')
+    showToast('浏览器拒绝了剪贴板访问，请手动复制', 'warning')
   }
 }
 
@@ -150,6 +150,24 @@ function statusTag(status: string): 'ok' | 'warn' | 'err' | 'dim' {
   if (status === 'revoked' || status === 'disabled') return 'err'
   return 'dim'
 }
+
+const STATUS_LABELS: Record<string, string> = {
+  active: '启用中',
+  expired: '已过期',
+  revoked: '已吊销',
+  disabled: '已禁用',
+}
+
+function statusLabel(status: string): string {
+  return STATUS_LABELS[status] ?? status
+}
+
+function quotaPercent(row: ApiKeyRow): number {
+  if (!row.monthlyTokenQuota) return 0
+  return Math.min(100, Math.round(((row.monthTokensUsed ?? 0) / row.monthlyTokenQuota) * 100))
+}
+
+const activeCount = computed(() => rows.value.filter((row) => row.status === 'active').length)
 
 function fmt(value: number | null): string {
   if (value === null || value === undefined) return '—'
@@ -161,70 +179,123 @@ onMounted(load)
 
 <template>
   <div>
+    <div class="cp-page-head">
+      <div>
+        <h2>API 密钥</h2>
+        <p>为业务系统签发调用网关的密钥，支持 RPM / TPM / 月度配额 / 模型白名单与即时吊销。</p>
+      </div>
+      <div class="cp-page-actions">
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button v-if="canWrite" size="small" type="primary" @click="openCreate">创建密钥</el-button>
+      </div>
+    </div>
+
     <div class="cp-notice info">
       明文密钥<strong>只在创建响应里出现一次</strong>：库里只存 sha256 哈希，
       事后任何角色、任何接口都读不回明文。请创建后立即保存到密码管理器。
     </div>
 
-    <div class="cp-toolbar">
-      <el-input
-        v-model="keyword"
-        placeholder="按名称或前缀搜索"
-        size="small"
-        style="width: 220px"
-        clearable
-        @keyup.enter="load"
-      />
-      <el-button size="small" :loading="loading" @click="load">查询</el-button>
-      <div class="cp-spacer" />
-      <el-button v-if="canWrite" size="small" type="primary" @click="openCreate">创建密钥</el-button>
-    </div>
-
     <div class="cp-card">
-      <el-table :data="rows" size="small" empty-text="还没有密钥">
-        <el-table-column prop="name" label="名称" min-width="140" />
-        <el-table-column label="密钥（掩码）" min-width="180">
+      <div class="cp-card-head">
+        <div>
+          <h3>密钥列表</h3>
+          <div class="desc">
+            共 {{ total }} 个密钥，当前页启用中 {{ activeCount }} 个；修改配额、禁用或吊销都会立即生效
+          </div>
+        </div>
+        <div class="cp-row">
+          <el-input
+            v-model="keyword"
+            placeholder="按名称或前缀搜索"
+            size="small"
+            style="width: 210px"
+            clearable
+            @keyup.enter="load"
+            @clear="page = 1; load()"
+          />
+          <el-button size="small" :loading="loading" @click="page = 1; load()">查询</el-button>
+        </div>
+      </div>
+      <el-table :data="rows" size="small" v-loading="loading" empty-text="还没有密钥">
+        <el-table-column label="名称" width="130" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="cp-mono">{{ row.masked }}</span>
+            <span class="cp-key-name">{{ row.name }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column label="密钥（掩码）" width="180">
           <template #default="{ row }">
-            <span class="cp-tag" :class="statusTag(row.status)">{{ row.status }}</span>
+            <span class="cp-mono cp-key-mask">{{ row.masked }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="RPM / TPM" width="130">
+        <el-table-column label="状态" width="86">
           <template #default="{ row }">
-            {{ row.rpmLimit || '∞' }} / {{ row.tpmLimit || '∞' }}
+            <span class="cp-tag" :class="statusTag(row.status)">{{ statusLabel(row.status) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="月度配额用量" min-width="180">
+        <el-table-column label="RPM / TPM" width="112" align="center">
+          <template #default="{ row }">
+            <span class="cp-limit-value">{{ row.rpmLimit || '∞' }} / {{ row.tpmLimit || '∞' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="月度配额用量" width="146">
           <template #default="{ row }">
             <template v-if="row.monthlyTokenQuota > 0">
-              {{ fmt(row.monthTokensUsed) }} / {{ fmt(row.monthlyTokenQuota) }}
+              <div class="cp-quota-line">
+                {{ fmt(row.monthTokensUsed) }} / {{ fmt(row.monthlyTokenQuota) }}
+              </div>
               <el-progress
-                :percentage="Math.min(100, Math.round(((row.monthTokensUsed ?? 0) / row.monthlyTokenQuota) * 100))"
-                :stroke-width="6"
+                :percentage="quotaPercent(row)"
+                :stroke-width="5"
                 :show-text="false"
+                :status="quotaPercent(row) >= 90 ? 'exception' : undefined"
                 style="margin-top: 4px"
               />
             </template>
-            <span v-else>不限</span>
+            <span v-else class="cp-muted">不限</span>
           </template>
         </el-table-column>
-        <el-table-column label="绑定模型" min-width="150">
+        <el-table-column label="绑定模型" width="175">
           <template #default="{ row }">
-            <span v-if="!row.allowedModels || row.allowedModels.length === 0" class="cp-tag dim">全部</span>
-            <span v-else class="cp-mono">{{ row.allowedModels.join(', ') }}</span>
+            <span v-if="!row.allowedModels || row.allowedModels.length === 0" class="cp-tag dim">
+              全部模型
+            </span>
+            <el-popover
+              v-else
+              placement="top"
+              :width="300"
+              trigger="hover"
+              :show-after="200"
+            >
+              <template #reference>
+                <span class="cp-model-bind">
+                  <span class="cp-model-bind-name">{{ row.allowedModels[0] }}</span>
+                  <span v-if="row.allowedModels.length > 1" class="cp-tag dim">
+                    +{{ row.allowedModels.length - 1 }}
+                  </span>
+                </span>
+              </template>
+              <div class="cp-model-pop">
+                <div class="cp-model-pop-title">绑定模型（{{ row.allowedModels.length }}）</div>
+                <div class="cp-model-pop-list">
+                  <span v-for="name in row.allowedModels" :key="name" class="cp-mono">
+                    {{ name }}
+                  </span>
+                </div>
+              </div>
+            </el-popover>
           </template>
         </el-table-column>
-        <el-table-column label="备注" min-width="140">
-          <template #default="{ row }">{{ row.remark ?? '—' }}</template>
+        <el-table-column label="备注" width="145" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="cp-cell-muted">{{ row.remark || '—' }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="最近使用" width="160">
-          <template #default="{ row }">{{ row.lastUsedAt ?? '—' }}</template>
+        <el-table-column label="最近使用" width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="cp-cell-muted">{{ row.lastUsedAt || '从未使用' }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="164" fixed="right">
           <template #default="{ row }">
             <el-button v-if="canWrite" link size="small" @click="openEdit(row)">编辑</el-button>
             <el-button
@@ -248,7 +319,8 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <div class="cp-row" style="margin-top: 12px; justify-content: flex-end">
+      <div class="cp-table-footer cp-keys-footer">
+        <span class="cp-field-help">密钥仅在创建时展示一次明文，列表只显示前缀与末 4 位</span>
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="pageSize"
@@ -263,54 +335,61 @@ onMounted(load)
     </div>
 
     <!-- 创建/编辑 -->
-    <el-dialog v-model="dialog" :title="editing ? '编辑密钥配置' : '创建密钥'" width="560">
-      <el-form label-width="150px">
-        <el-form-item label="名称">
-          <el-input v-model="form.name" placeholder="例如：erp-agent-prod" />
-        </el-form-item>
-        <el-form-item label="RPM（每分钟请求）">
-          <el-input-number v-model="form.rpmLimit" :min="0" :max="1000000" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">0 = 不限</span>
-        </el-form-item>
-        <el-form-item label="TPM（每分钟 token）">
-          <el-input-number v-model="form.tpmLimit" :min="0" :max="1000000000" :step="1000" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">0 = 不限</span>
-        </el-form-item>
-        <el-form-item label="月度 token 配额">
-          <el-input-number v-model="form.monthlyTokenQuota" :min="0" :step="100000" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">0 = 不限</span>
-        </el-form-item>
-        <el-form-item label="并发流上限">
-          <el-input-number v-model="form.concurrencyLimit" :min="0" :max="100000" />
-          <span style="margin-left: 8px; color: var(--cp-text-dim); font-size: 12px">0 = 不限</span>
-        </el-form-item>
-        <el-form-item label="绑定可用模型">
-          <el-select
-            v-model="form.allowedModels"
-            multiple
-            filterable
-            allow-create
-            placeholder="留空 = 可用全部已启用模型"
-            style="width: 100%"
-          >
-            <el-option v-for="name in modelOptions" :key="name" :label="name" :value="name" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="过期时间">
-          <el-date-picker
-            v-model="form.expiresAt"
-            type="datetime"
-            placeholder="留空 = 永不过期"
-            value-format="YYYY-MM-DDTHH:mm:ss"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="form.remark" placeholder="给谁用、绑哪个业务（可选）" />
-        </el-form-item>
-        <el-form-item v-if="editing" label="启用">
-          <el-switch v-model="form.enabled" />
-        </el-form-item>
+    <el-dialog v-model="dialog" :title="editing ? '编辑密钥配置' : '创建密钥'" width="620">
+      <el-form label-position="top" class="cp-compact-form">
+        <div class="cp-form-grid">
+          <el-form-item label="密钥名称" class="cp-span-2">
+            <el-input v-model="form.name" placeholder="例如：erp-agent-prod" />
+          </el-form-item>
+          <el-form-item label="RPM（每分钟请求）">
+            <el-input-number v-model="form.rpmLimit" :min="0" :max="1000000" controls-position="right" />
+            <div class="cp-field-help">0 表示不限制</div>
+          </el-form-item>
+          <el-form-item label="TPM（每分钟 token）">
+            <el-input-number v-model="form.tpmLimit" :min="0" :max="1000000000" :step="1000" controls-position="right" />
+            <div class="cp-field-help">0 表示不限制</div>
+          </el-form-item>
+          <el-form-item label="月度 token 配额">
+            <el-input-number v-model="form.monthlyTokenQuota" :min="0" :step="100000" controls-position="right" />
+            <div class="cp-field-help">0 表示不限制</div>
+          </el-form-item>
+          <el-form-item label="并发流上限">
+            <el-input-number v-model="form.concurrencyLimit" :min="0" :max="100000" controls-position="right" />
+            <div class="cp-field-help">0 表示不限制</div>
+          </el-form-item>
+          <el-form-item label="绑定可用模型" class="cp-span-2">
+            <el-select
+              v-model="form.allowedModels"
+              multiple
+              filterable
+              allow-create
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="留空 = 可用全部已启用模型"
+              style="width: 100%"
+            >
+              <el-option v-for="name in modelOptions" :key="name" :label="name" :value="name" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="过期时间">
+            <el-date-picker
+              v-model="form.expiresAt"
+              type="datetime"
+              placeholder="留空 = 永不过期"
+              value-format="YYYY-MM-DDTHH:mm:ss"
+              style="width: 100%"
+            />
+          </el-form-item>
+          <el-form-item v-if="editing" label="启用状态">
+            <div class="cp-switch-line">
+              <el-switch v-model="form.enabled" />
+              <span class="cp-field-help" style="margin-top: 0">关闭后请求立即 401</span>
+            </div>
+          </el-form-item>
+          <el-form-item label="备注" class="cp-span-2">
+            <el-input v-model="form.remark" placeholder="给谁用、绑哪个业务（可选）" />
+          </el-form-item>
+        </div>
       </el-form>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
@@ -322,23 +401,24 @@ onMounted(load)
     <el-dialog
       v-model="createdDialog"
       title="密钥创建成功"
-      width="600"
+      width="560"
       :close-on-click-modal="false"
       @closed="created = null"
     >
       <div class="cp-notice warn">
         这是<strong>唯一一次</strong>显示明文密钥。关闭本窗口后，任何接口都无法再取回它。
       </div>
-      <div class="cp-key-once">{{ created?.key }}</div>
+      <div class="cp-key-once cp-key-once--strong">{{ created?.key }}</div>
       <div class="cp-row" style="margin-top: 12px">
-        <el-button size="small" @click="copyKey">复制密钥</el-button>
+        <el-button size="small" type="primary" plain @click="copyKey">复制密钥</el-button>
         <span class="cp-spacer" />
         <span class="cp-tag ok">已写入网关库，立即生效</span>
       </div>
-      <div style="margin-top: 14px; color: var(--cp-text-dim); font-size: 12px; line-height: 1.9">
-        <div>名称：{{ created?.name }}</div>
-        <div>前缀：{{ created?.keyPrefix }}（列表里用它识别）</div>
-        <div>RPM 上限：{{ created?.rpmLimit || '不限' }}</div>
+      <div class="cp-secret-grid">
+        <div><span>名称</span><strong>{{ created?.name }}</strong></div>
+        <div><span>前缀</span><strong class="cp-mono">{{ created?.keyPrefix }}…</strong></div>
+        <div><span>RPM 上限</span><strong>{{ created?.rpmLimit || '不限' }}</strong></div>
+        <div><span>绑定模型</span><strong>{{ created?.allowedModels?.length ? `${created.allowedModels.length} 个` : '全部' }}</strong></div>
       </div>
       <template #footer>
         <el-button type="primary" @click="createdDialog = false">我已保存</el-button>

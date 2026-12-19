@@ -7,15 +7,13 @@ import { setSession, showToast, state } from '../store'
 const username = ref('')
 const password = ref('')
 const submitting = ref(false)
-const error = ref('')
 
 async function submit(): Promise<void> {
   if (!username.value || !password.value) {
-    error.value = '请输入用户名与密码'
+    showToast('请输入用户名与密码', 'warning')
     return
   }
   submitting.value = true
-  error.value = ''
   try {
     const payload = await api.post<LoginResponse>('/admin/v1/auth/login', {
       username: username.value,
@@ -25,7 +23,7 @@ async function submit(): Promise<void> {
     setSession(payload)
     showToast(`登录成功，欢迎 ${payload.user.username}`)
   } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : '登录失败'
+    showToast(exc instanceof Error ? exc.message : '登录失败', 'error')
   } finally {
     submitting.value = false
   }
@@ -40,8 +38,6 @@ async function submit(): Promise<void> {
         控制台只调用网关的<strong>管理面</strong> <code>/admin/v1/*</code>；
         业务面 <code>/v1/*</code> 是给业务系统用 API Key 调的，这里不涉及。
       </p>
-
-      <div v-if="error" class="cp-notice err">{{ error }}</div>
 
       <el-form label-position="top" @submit.prevent="submit">
         <el-form-item label="用户名">

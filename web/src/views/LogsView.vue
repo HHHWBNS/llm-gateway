@@ -49,7 +49,7 @@ async function loadRequests(): Promise<void> {
     rows.value = result.items
     total.value = result.total
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -60,7 +60,7 @@ async function openDetail(traceId: string): Promise<void> {
     detail.value = await api.get<Record<string, unknown>>(`/admin/v1/logs/requests/${traceId}`)
     detailVisible.value = true
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '查询详情失败')
+    showToast(exc instanceof Error ? exc.message : '查询详情失败', 'error')
   }
 }
 
@@ -83,7 +83,7 @@ async function loadAudits(): Promise<void> {
     audits.value = result.items
     auditTotal.value = result.total
   } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '加载失败')
+    showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
@@ -107,7 +107,7 @@ async function loadConversations(): Promise<void> {
     // 网关可能会关闭对话采样（采样率 0），这不影响审计页可用
     conversations.value = []
     conversationTotal.value = 0
-    showToast(exc instanceof Error ? exc.message : '拉取对话采样失败')
+    showToast(exc instanceof Error ? exc.message : '拉取对话采样失败', 'error')
   } finally {
     loading.value = false
   }
@@ -145,9 +145,16 @@ onMounted(loadRequests)
 
 <template>
   <div>
-    <el-tabs v-model="tab" @tab-change="onTabChange">
+    <div class="cp-page-head">
+      <div>
+        <h2>审计日志</h2>
+        <p>按 traceId 检索请求全链路、查看管理操作审计与合规采样记录；请求入库即可见。</p>
+      </div>
+    </div>
+
+    <el-tabs v-model="tab" class="cp-card" @tab-change="onTabChange">
       <el-tab-pane label="请求审计" name="requests">
-        <div class="cp-toolbar">
+        <div class="cp-filter-bar">
           <el-input
             v-model="filters.traceId"
             placeholder="traceId（支持前缀）"
@@ -179,7 +186,7 @@ onMounted(loadRequests)
           <el-button size="small" :loading="loading" @click="page = 1; loadRequests()">查询</el-button>
         </div>
 
-        <div class="cp-card">
+        <div>
           <div class="cp-card-head">
             <div>
               <h3>请求日志</h3>
@@ -189,7 +196,14 @@ onMounted(loadRequests)
               </div>
             </div>
           </div>
-          <el-table :data="rows" size="small" empty-text="没有符合条件的请求" @row-click="(row: RequestLog) => openDetail(row.traceId)">
+          <el-table
+            :data="rows"
+            size="small"
+            v-loading="loading"
+            class="cp-clickable-table"
+            empty-text="没有符合条件的请求"
+            @row-click="(row: RequestLog) => openDetail(row.traceId)"
+          >
             <el-table-column label="traceId" min-width="180">
               <template #default="{ row }">
                 <span class="cp-mono">{{ row.traceId }}</span>
@@ -222,7 +236,7 @@ onMounted(loadRequests)
               <template #default="{ row }">¥{{ row.cost.toFixed(6) }}</template>
             </el-table-column>
           </el-table>
-          <div class="cp-row" style="margin-top: 12px; justify-content: flex-end">
+          <div class="cp-table-footer">
             <el-pagination
               v-model:current-page="page"
               v-model:page-size="pageSize"
@@ -238,7 +252,7 @@ onMounted(loadRequests)
       </el-tab-pane>
 
       <el-tab-pane label="管理操作审计" name="admin">
-        <div class="cp-toolbar">
+        <div class="cp-filter-bar">
           <el-input v-model="auditFilters.actor" placeholder="操作人" size="small" style="width: 150px" clearable />
           <el-input v-model="auditFilters.action" placeholder="动作（如 key.）" size="small" style="width: 170px" clearable />
           <el-select v-model="auditFilters.result" placeholder="结果" size="small" style="width: 120px" clearable>
@@ -248,8 +262,8 @@ onMounted(loadRequests)
           </el-select>
           <el-button size="small" :loading="loading" @click="auditPage = 1; loadAudits()">查询</el-button>
         </div>
-        <div class="cp-card">
-          <el-table :data="audits" size="small" empty-text="没有操作记录">
+        <div>
+          <el-table :data="audits" size="small" v-loading="loading" empty-text="没有操作记录">
             <el-table-column prop="createdAt" label="时间（UTC）" width="180" />
             <el-table-column prop="actorName" label="操作人" width="120" />
             <el-table-column prop="action" label="动作" width="170" />
@@ -281,7 +295,7 @@ onMounted(loadRequests)
               </template>
             </el-table-column>
           </el-table>
-          <div class="cp-row" style="margin-top: 12px; justify-content: flex-end">
+          <div class="cp-table-footer">
             <el-pagination
               v-model:current-page="auditPage"
               :page-size="pageSize"
@@ -299,8 +313,8 @@ onMounted(loadRequests)
           对话内容默认<strong>不落库</strong>（网关侧 <code>GW_CONVERSATION_SAMPLE_RATE=0</code>）。
           开启采样后这里才有数据；采样内容属于敏感信息，请按合规要求使用。
         </div>
-        <div class="cp-card">
-          <el-table :data="conversations" size="small" empty-text="没有采样数据（可能未开启采样）">
+        <div>
+          <el-table :data="conversations" size="small" v-loading="loading" empty-text="没有采样数据（可能未开启采样）">
             <el-table-column prop="traceId" label="traceId" width="220">
               <template #default="{ row }">
                 <span class="cp-mono">{{ row.traceId }}</span>
@@ -321,7 +335,7 @@ onMounted(loadRequests)
               </template>
             </el-table-column>
           </el-table>
-          <div class="cp-row" style="margin-top: 12px; justify-content: flex-end">
+          <div class="cp-table-footer">
             <el-pagination
               v-model:current-page="conversationPage"
               :page-size="20"
@@ -358,7 +372,7 @@ onMounted(loadRequests)
 
         <div v-if="detail.conversation" style="margin-top: 14px">
           <h4 style="margin: 0 0 8px">对话内容（采样）</h4>
-          <pre class="cp-mono" style="max-height: 300px; overflow: auto; background: #10141b; padding: 12px; border-radius: 8px">{{ pretty((detail.conversation as Record<string, unknown>)?.messages) }}</pre>
+          <pre class="cp-mono" style="max-height: 300px; overflow: auto; background: var(--cp-code-bg); border: 1px solid var(--cp-border); padding: 12px; border-radius: 8px">{{ pretty((detail.conversation as Record<string, unknown>)?.messages) }}</pre>
         </div>
 
         <div v-if="(detail.relatedAdminActions as unknown[])?.length" style="margin-top: 14px">

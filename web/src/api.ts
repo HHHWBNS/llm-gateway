@@ -165,6 +165,8 @@ export interface AdminUser {
   lastLoginAt: string | null
   createdAt?: string | null
   permissions: string[]
+  /** 仅本地开发免登录模式下为 true */
+  authDisabled?: boolean
 }
 
 export interface LoginResponse {
@@ -272,12 +274,50 @@ export interface ModelInstance {
   healthAt: string | null
   healthError: string | null
   p95TtftMs: number | null
-  /** 能力探测：null=未探测 / true=能用于强制函数调用 / false=不能 */
+  /** 旧版单项能力探测：强制函数调用（兼容字段，tool=强制 tool_choice） */
   supportsTools: boolean | null
   toolsProbeAt: string | null
   toolsProbeError: string | null
+  /** 统一能力探测结果：chat/stream/tools/tools_auto/reasoning/json/vision */
+  capabilities?: CapabilityProbeResult | null
   createdAt: string | null
   updatedAt: string | null
+}
+
+export type CapabilityStatus = 'supported' | 'unsupported' | 'unknown'
+
+export interface CapabilityEntry {
+  status: CapabilityStatus
+  detail?: string | null
+  latencyMs?: number | null
+}
+
+export interface CapabilityProbeResult {
+  probedAt?: string | null
+  results: Record<string, CapabilityEntry>
+}
+
+export interface CapabilityProbeResponse {
+  modelId: number
+  modelName: string
+  upstreamModel: string
+  capabilities: CapabilityProbeResult
+  probedAt: string | null
+  supportsTools: boolean | null
+}
+
+export interface CapabilityProbeBatch {
+  total: number
+  probedAt: string
+  summary: Record<string, Record<string, number>>
+  items: Array<{
+    modelId: number
+    modelName: string
+    upstreamModel: string
+    provider: string
+    capabilities: CapabilityProbeResult
+    probedAt: string | null
+  }>
 }
 
 /** 单条模型的能力探测结果 */

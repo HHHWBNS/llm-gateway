@@ -100,7 +100,7 @@ const xLabels = computed(() =>
           :x2="WIDTH - PADDING.right"
           :y1="grid.y"
           :y2="grid.y"
-          stroke="#2a2f3a"
+          class="cp-chart-grid"
           stroke-width="1"
         />
         <text
@@ -108,7 +108,7 @@ const xLabels = computed(() =>
           :key="`t-${grid.y}`"
           :x="PADDING.left - 6"
           :y="grid.y + 4"
-          fill="#9aa3b2"
+          class="cp-chart-label"
           font-size="10"
           text-anchor="end"
         >
@@ -141,7 +141,7 @@ const xLabels = computed(() =>
         :key="`x-${label.index}`"
         :x="label.x"
         :y="height - 6"
-        fill="#9aa3b2"
+        class="cp-chart-label"
         font-size="10"
         text-anchor="middle"
       >
@@ -157,5 +157,13 @@ const xLabels = computed(() =>
   width: 100%;
   height: auto;
   display: block;
+}
+
+.cp-chart-grid {
+  stroke: var(--cp-border);
+}
+
+.cp-chart-label {
+  fill: var(--cp-text-dim);
 }
 </style>
