@@ -41,6 +41,7 @@ from ..store.logs import (
     STATUS_UPSTREAM_ERROR,
 )
 from ..store.models import RouteTarget
+from .auto_route import decide_auto, is_auto_model
 from .ledger import ConversationSample, MetricsWindow, UsageLedger
 from .router import Router, classify_error
 from .sse import UpstreamStream
@@ -75,6 +76,13 @@ def _is_model_fault(exc: AdapterError) -> bool:
     if exc.status == 404:
         return True
     return exc.status == 400 and bool(_MODEL_FAULT_RE.search(str(exc)))
+
+
+def _log_model_name(ctx: RequestContext, target: RouteTarget | None) -> str:
+    """审计/账单里记实际命中的对外模型名；auto 请求不要把整条记录都归到 'auto'。"""
+    if target is not None and is_auto_model(ctx.model):
+        return target.model_name
+    return ctx.model
 
 
 class GatewayError(Exception):
@@ -659,10 +667,48 @@ class Gateway:
     # 候选与上游调用
     # ------------------------------------------------------------------ #
     async def _candidates(self, ctx: RequestContext, *, need_stream: bool = False) -> list[RouteTarget]:
-        targets = await self._store.models.routes_for(ctx.model, need_stream=need_stream)
+        requested_model = ctx.model
+        model_name = requested_model
+        auto_decision = None
+        if is_auto_model(requested_model):
+            # 平台只配 base_url + Key + model=auto：起始档位由网关按请求复杂度决定
+            tiers = await self._store.models.enabled_model_tiers(need_stream=need_stream)
+            if not tiers:
+                raise GatewayError(
+                    "自动路由没有可用模型：请先启用至少一个模型实例",
+                    status=503,
+                    code="auto_not_configured",
+                    error_type="upstream_error",
+                )
+            auto_decision = decide_auto(
+                ctx.payload,
+                tiers,
+                strong_override=self._settings.auto_strong_model,
+                cheap_override=self._settings.auto_cheap_model,
+            )
+            model_name = auto_decision.model_name
+            logger.info(
+                "trace=%s auto 路由：level=%s score=%s tools=%s images=%s → %s（强=%s，便宜=%s）",
+                ctx.trace_id,
+                auto_decision.level,
+                auto_decision.score,
+                auto_decision.needs_tools,
+                auto_decision.has_images,
+                model_name,
+                auto_decision.strong_model,
+                auto_decision.cheap_model,
+            )
+        targets = await self._store.models.routes_for(model_name, need_stream=need_stream)
         if not targets:
+            if auto_decision is not None:
+                raise GatewayError(
+                    f"自动路由目标模型 {model_name} 不存在或未启用",
+                    status=503,
+                    code="auto_target_unavailable",
+                    error_type="upstream_error",
+                )
             raise GatewayError(
-                f"模型 {ctx.model} 不存在或未启用",
+                f"模型 {requested_model} 不存在或未启用",
                 status=404,
                 code="model_not_found",
                 error_type="invalid_request_error",
@@ -672,7 +718,7 @@ class Gateway:
         tier_rank = min(t.priority for t in targets)
         groups: list[list[RouteTarget]] = [targets]
         fallback_names = await self._store.models.fallback_model_names(
-            after_priority=tier_rank, exclude=ctx.model, need_stream=need_stream
+            after_priority=tier_rank, exclude=model_name, need_stream=need_stream
         )
         for name in fallback_names:
             fallback_targets = await self._store.models.routes_for(name, need_stream=need_stream)
@@ -690,7 +736,7 @@ class Gateway:
                 ordered.extend(self._router.order_groups(scoped))
         if not ordered:
             raise GatewayError(
-                f"模型 {ctx.model} 没有支持流式的可用实例",
+                f"模型 {model_name} 没有支持流式的可用实例",
                 status=503,
                 code="no_available_candidate",
                 error_type="upstream_error",
@@ -753,6 +799,7 @@ class Gateway:
         headers = {
             "X-Trace-Id": ctx.trace_id,
             "X-Gateway-Provider": _header_text(target.provider_name),
+            "X-Gateway-Model": _header_text(target.model_name),
         }
         for header in ("x-request-id", "openai-processing-ms"):
             if header in response.headers:
@@ -824,11 +871,12 @@ class Gateway:
         duration_ms = (
             duration_ms if duration_ms is not None else int((time.monotonic() - ctx.started_at) * 1000)
         )
+        log_model = _log_model_name(ctx, target)
         log = RequestLog(
             trace_id=ctx.trace_id,
             key_id=ctx.key_id,
             key_prefix=ctx.key_prefix,
-            model_name=ctx.model,
+            model_name=log_model,
             provider_id=target.provider_id if target else None,
             provider_name=target.provider_name if target else None,
             upstream_model=target.upstream_model if target else None,
@@ -853,7 +901,7 @@ class Gateway:
             updates={
                 "key_id": ctx.key_id,
                 "key_prefix": ctx.key_prefix,
-                "model_name": ctx.model,
+                "model_name": log_model,
                 "provider_id": target.provider_id if target else None,
                 "provider_name": target.provider_name if target else None,
                 "upstream_model": target.upstream_model if target else None,
@@ -939,7 +987,7 @@ class Gateway:
             trace_id=ctx.trace_id,
             key_id=ctx.key_id,
             key_prefix=ctx.key_prefix,
-            model_name=ctx.model,
+            model_name=_log_model_name(ctx, target),
             provider_id=target.provider_id if target else None,
             provider_name=target.provider_name if target else None,
             upstream_model=target.upstream_model if target else None,

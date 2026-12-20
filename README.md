@@ -207,7 +207,7 @@ python tools/probe_upstream.py --base-url https://api.deepseek.com/v1 --api-key 
 | 路径 | 说明 |
 |---|---|
 | `POST /v1/chat/completions` | OpenAI 兼容；`stream=true` 时 SSE **原样透传** |
-| `GET /v1/models` | 模型清单 |
+| `GET /v1/models` | 模型清单（含自动路由入口 `auto`） |
 
 ### 管理面 `/admin/v1/*` —— 管理员 token + 来源白名单
 
@@ -267,6 +267,10 @@ TPM 入口按预估预占、结束按实际结算；Redis 不可用则降级内�
 （TTL 40 天）。决策与代价见 `erp-agent/docs/adr/0005-llm-gateway-的-redis-依赖降为可选.md`。
 
 **故障转移与按档降级**：一次请求先落到它指定的**对外模型名（档位）**。
+`model="auto"` 是网关侧的**自动路由入口**：平台只需配 `base_url` + API Key + `model=auto`，
+网关按请求体规则判复杂度选起始档（简单/短消息/问候 → 便宜档；复杂/长文/代码/带 `tools` 或图片 → 高性能档）；
+起始档默认取已启用模型中 `priority` 最小者、便宜档取下一档，可用 `GW_AUTO_STRONG_MODEL` /
+`GW_AUTO_CHEAP_MODEL` 显式指定。`/v1/models` 与密钥绑定清单都会包含 `auto`。
 同档跨供应商实例按 `priority` 升序尝试，同优先级内按 `weight` 平滑加权轮询
 （有第二个供应商实例时先做「高性能↔高性能」同档切换）；同档全部失败后，按 `priority`
 数值升序（更低一档，如强→便宜）继续尝试其它对外模型名，直到成功或耗尽

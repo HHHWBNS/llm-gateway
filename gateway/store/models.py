@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..config import AUTO_MODEL_NAME
 from ..db import Database, DuplicateError
 from .common import as_text, dump_json, load_json, now_iso, parse_ts
 
@@ -508,12 +509,29 @@ class ModelStore:
         rows = await self._db.fetch_all(sql, (exclude, after_priority))
         return [row["model_name"] for row in rows]
 
+    async def enabled_model_tiers(self, *, need_stream: bool = False) -> list[tuple[str, int]]:
+        """每个已启用对外模型名的「档位优先级」：取该类实例的最小 priority，升序返回。"""
+        sql = (
+            "SELECT m.model_name, MIN(m.priority) AS tier "
+            "FROM gw_model m JOIN gw_provider p ON p.id = m.provider_id "
+            "WHERE m.enabled = 1 AND p.enabled = 1 AND m.weight > 0"
+        )
+        if need_stream:
+            sql += " AND m.supports_stream = 1"
+        sql += " GROUP BY m.model_name ORDER BY tier ASC, m.model_name ASC"
+        rows = await self._db.fetch_all(sql, ())
+        return [(str(row["model_name"]), int(row["tier"])) for row in rows]
+
     async def usable_model_names(self) -> list[str]:
+        """对外可用模型名：已启用模型 + 自动路由入口 auto（有可用模型时）。"""
         rows = await self._db.fetch_all(
             "SELECT DISTINCT m.model_name FROM gw_model m JOIN gw_provider p ON p.id = m.provider_id "
             "WHERE m.enabled = 1 AND p.enabled = 1 AND m.weight > 0 ORDER BY m.model_name ASC"
         )
-        return [r["model_name"] for r in rows]
+        names = [r["model_name"] for r in rows]
+        if names and AUTO_MODEL_NAME not in names:
+            names.insert(0, AUTO_MODEL_NAME)
+        return names
 
 
 __all__ = [

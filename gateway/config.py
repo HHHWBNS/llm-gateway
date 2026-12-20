@@ -33,6 +33,10 @@ from .envfile import DEFAULT_ENV_FILE, env_file_status, load_env_file, parse_env
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# 自动路由的对外模型名：调用方只配 base_url + API Key + model=auto，
+# 网关按请求复杂度选便宜/高性能档位，再按优先级降级。
+AUTO_MODEL_NAME = "auto"
+
 
 def _env(key: str, default: str | None = None) -> str | None:
     value = os.environ.get(key)
@@ -122,6 +126,10 @@ class Settings(BaseModel):
 
     # 故障转移：单请求最多尝试几个候选
     max_failover_attempts: int = 3
+    # 自动路由（model=auto）的起始档位：留空时按已启用模型优先级自动取
+    # （数值最小 = 高性能档，下一档 = 便宜档）
+    auto_strong_model: str = ""
+    auto_cheap_model: str = ""
     # 同候选内的瞬态错误重试次数（0 = 不重试，直接换下一个候选）。
     # 只对 429 / 5xx / 网络超时这类可恢复错误生效，4xx 不重试。
     retry_limit: int = 0
@@ -254,6 +262,8 @@ def load_settings(*, env_file: Path | None = None, load_dotenv: bool = True) -> 
     s.upstream_connect_ms = _env_int("GW_UPSTREAM_CONNECT_MS", s.upstream_connect_ms)
     s.client_abort_grace_sec = _env_float("GW_CLIENT_ABORT_GRACE_SEC", s.client_abort_grace_sec)
     s.max_failover_attempts = _env_int("GW_MAX_FAILOVER_ATTEMPTS", s.max_failover_attempts)
+    s.auto_strong_model = (_env("GW_AUTO_STRONG_MODEL", s.auto_strong_model) or "").strip()
+    s.auto_cheap_model = (_env("GW_AUTO_CHEAP_MODEL", s.auto_cheap_model) or "").strip()
     s.retry_limit = max(0, _env_int("GW_RETRY_LIMIT", s.retry_limit))
     s.retry_backoff_ms = max(0, _env_int("GW_RETRY_BACKOFF_MS", s.retry_backoff_ms))
     s.breaker_failure_threshold = _env_int(

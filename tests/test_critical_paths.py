@@ -965,3 +965,113 @@ async def test_provider_marked_down_is_tried_after_healthy_provider(ctx: Ctx) ->
     assert response.status_code == 200
     assert response.headers["x-gateway-provider"] == "prov-p2.test"
     assert ctx.upstream.calls_to("p1.test") == []
+
+
+async def _add_extra_model(ctx: Ctx, model_name: str, upstream_model: str, priority: int) -> None:
+    provider = (await ctx.store.providers.list_all())[0]
+    await ctx.store.models.create(
+        provider_id=provider.id,
+        model_name=model_name,
+        upstream_model=upstream_model,
+        priority=priority,
+        weight=100,
+        supports_stream=True,
+    )
+
+
+async def test_auto_routes_simple_to_cheap_and_complex_to_strong(ctx: Ctx) -> None:
+    """model=auto：简单消息选便宜档，复杂消息选高性能档；审计记实际命中的模型名。"""
+    await ctx.seed()
+    await _add_extra_model(ctx, "cheap-model", "up-cheap", 20)
+
+    simple = await ctx.chat(model="auto", messages=[{"role": "user", "content": "你好"}])
+    assert simple.status_code == 200
+    assert simple.headers["x-gateway-model"] == "cheap-model"
+    assert ctx.upstream.calls[-1][1]["model"] == "up-cheap"
+
+    complex_prompt = "请分析并对比两种架构方案，输出详细的多步骤排查计划，并总结成报告。"
+    complex_resp = await ctx.chat(model="auto", messages=[{"role": "user", "content": complex_prompt}])
+    assert complex_resp.status_code == 200
+    assert complex_resp.headers["x-gateway-model"] == MODEL
+    assert ctx.upstream.calls[-1][1]["model"] == "up-model"
+
+    rows = await ctx.logs()
+    assert [row["model_name"] for row in rows[-2:]] == ["cheap-model", MODEL]
+
+
+async def test_auto_forces_strong_tier_when_tools_are_present(ctx: Ctx) -> None:
+    """携带 tools 的请求必须走高性能档（便宜档不支持强制函数调用）。"""
+    await ctx.seed()
+    await _add_extra_model(ctx, "cheap-model", "up-cheap", 20)
+
+    response = await ctx.chat(
+        model="auto",
+        extra_body={
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "ping",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-gateway-model"] == MODEL
+    assert ctx.upstream.calls[-1][1]["model"] == "up-model"
+
+
+async def test_auto_simple_degrades_from_cheap_to_next_priority(ctx: Ctx) -> None:
+    """auto 选到便宜档后若失败，按优先级降级到下一档（不升级回高性能档）。"""
+    await ctx.seed()
+    await _add_extra_model(ctx, "cheap-model", "up-cheap", 20)
+    await _add_extra_model(ctx, "kimi-model", "up-kimi", 30)
+    ctx.upstream.json_sequence["p1.test"] = [
+        (500, {"error": {"message": "boom"}}),
+        (200, _completion("fallback-ok")),
+    ]
+
+    response = await ctx.chat(model="auto", messages=[{"role": "user", "content": "你好"}])
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "fallback-ok"
+    assert response.headers["x-gateway-model"] == "kimi-model"
+    assert [call["model"] for call in ctx.upstream.calls_to("p1.test")] == [
+        "up-cheap",
+        "up-kimi",
+    ]
+
+
+async def test_auto_complex_degrades_to_cheap_on_model_404(ctx: Ctx) -> None:
+    """auto 选到高性能档后上游报模型不可用，降级到便宜档。"""
+    await ctx.seed()
+    await _add_extra_model(ctx, "cheap-model", "up-cheap", 20)
+    ctx.upstream.json_sequence["p1.test"] = [
+        (404, {"error": {"message": "model not found"}}),
+        (200, _completion("cheap-ok")),
+    ]
+
+    response = await ctx.chat(
+        model="auto",
+        messages=[{"role": "user", "content": "请分析这段代码的架构问题，给出详细重构方案和排查步骤。"}],
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-gateway-model"] == "cheap-model"
+    assert [call["model"] for call in ctx.upstream.calls_to("p1.test")] == [
+        "up-model",
+        "up-cheap",
+    ]
+
+
+async def test_models_list_exposes_auto(ctx: Ctx) -> None:
+    await ctx.seed()
+
+    response = await ctx.client.get("/v1/models", headers={"authorization": f"Bearer {SECRET}"})
+
+    assert response.status_code == 200
+    ids = [item["id"] for item in response.json()["data"]]
+    assert "auto" in ids and MODEL in ids
