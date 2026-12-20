@@ -133,6 +133,26 @@ class Router:
         ordered.extend(open_ones)
         return ordered
 
+    def order_groups(self, groups: list[list[RouteTarget]]) -> list[RouteTarget]:
+        """按档位顺序排列多组候选（每组是一个对外模型名）。
+
+        组内沿用 `order`（优先级升序 / 同优先级平滑加权轮询），组间按传入顺序；
+        熔断打开或半开探测中的候选**统一排到所有可用候选之后** —— 否则首选档位的
+        坏模型已经熔断，却还会排在下一档健康模型前面被先试一次。
+        """
+        ready: list[RouteTarget] = []
+        blocked: list[RouteTarget] = []
+        for group in groups:
+            ordered = self.order(group)
+            now = time.monotonic()
+            cooldown = self._settings.breaker_cooldown_sec
+            for target in ordered:
+                if self._skip(target, now, cooldown):
+                    blocked.append(target)
+                else:
+                    ready.append(target)
+        return [*ready, *blocked]
+
     def _skip(self, target: RouteTarget, now: float, cooldown: float) -> bool:
         state = self._breakers.get(target.candidate_key)
         if state is None:

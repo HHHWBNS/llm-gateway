@@ -859,3 +859,109 @@ async def test_stream_retries_same_candidate_before_failover(ctx: Ctx) -> None:
     for _ in range(10):
         await asyncio.sleep(0)
     assert ctx.gw.router.snapshot().inflight == {}
+
+
+async def test_model_404_degrades_to_next_priority_model(ctx: Ctx) -> None:
+    """模型 ID 不可用（上游 404）时降级到下一优先级模型，且审计记真实上游模型。"""
+    await ctx.seed()
+    provider = (await ctx.store.providers.list_all())[0]
+    await ctx.store.models.create(
+        provider_id=provider.id,
+        model_name="cheap-model",
+        upstream_model="up-cheap",
+        priority=20,
+        weight=100,
+        supports_stream=True,
+    )
+    ctx.upstream.json_sequence["p1.test"] = [
+        (404, {"error": {"message": "model not found"}}),
+        (200, _completion("cheap-ok")),
+    ]
+
+    response = await ctx.chat()
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "cheap-ok"
+    assert [call["model"] for call in ctx.upstream.calls_to("p1.test")] == [
+        "up-model",
+        "up-cheap",
+    ]
+    assert response.headers["x-gateway-attempts"] == "2"
+    rows = await ctx.logs()
+    assert rows[-1]["model_name"] == MODEL, "审计仍记调用方请求的对外模型名"
+    assert rows[-1]["upstream_model"] == "up-cheap"
+
+
+async def test_stream_model_404_also_degrades_to_next_priority_model(ctx: Ctx) -> None:
+    """流式建连失败（模型 404）同样降级到下一优先级模型，而不是直接返回错误。"""
+    await ctx.seed()
+    provider = (await ctx.store.providers.list_all())[0]
+    await ctx.store.models.create(
+        provider_id=provider.id,
+        model_name="cheap-model",
+        upstream_model="up-cheap",
+        priority=20,
+        weight=100,
+        supports_stream=True,
+    )
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        seen.append(str(body.get("model")))
+        if body.get("model") == "up-model":
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_AsyncChunks(_sse_chunks("degraded-ok")),
+        )
+
+    await ctx.gw._client.aclose()
+    ctx.gw._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    response = await ctx.chat(stream=True)
+
+    assert response.status_code == 200
+    assert "degraded-ok" in response.text
+    assert seen == ["up-model", "up-cheap"]
+
+
+async def test_same_tier_second_provider_tried_before_lower_priority_tier(ctx: Ctx) -> None:
+    """同档第二个供应商实例先做「高性能↔高性能」切换，都失败后才降级到下一档。"""
+    await ctx.seed(hosts=("p1.test", "p2.test"))
+    provider = next(
+        item for item in await ctx.store.providers.list_all() if item.name == "prov-p1.test"
+    )
+    await ctx.store.models.create(
+        provider_id=provider.id,
+        model_name="cheap-model",
+        upstream_model="up-cheap",
+        priority=30,
+        weight=100,
+        supports_stream=True,
+    )
+    ctx.upstream.json_reply["p1.test"] = (500, {"error": {"message": "boom"}})
+
+    response = await ctx.chat()
+
+    assert response.status_code == 200
+    assert response.headers["x-gateway-provider"] == "prov-p2.test"
+    assert response.headers["x-gateway-attempts"] == "2"
+    assert ctx.upstream.calls_to("p2.test")[0]["model"] == "up-model"
+    assert all(call.get("model") != "up-cheap" for _, call in ctx.upstream.calls)
+
+
+async def test_provider_marked_down_is_tried_after_healthy_provider(ctx: Ctx) -> None:
+    """供应商整体 health=down 时优先走健康供应商，不再先浪费一次请求。"""
+    await ctx.seed(hosts=("p1.test", "p2.test"))
+    provider = next(
+        item for item in await ctx.store.providers.list_all() if item.name == "prov-p1.test"
+    )
+    await ctx.store.providers.mark_health(provider.id, "down", "connection refused")
+
+    response = await ctx.chat()
+
+    assert response.status_code == 200
+    assert response.headers["x-gateway-provider"] == "prov-p2.test"
+    assert ctx.upstream.calls_to("p1.test") == []
