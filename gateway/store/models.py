@@ -486,6 +486,28 @@ class ModelStore:
             )
         return targets
 
+    async def fallback_model_names(
+        self, *, after_priority: int, exclude: str, need_stream: bool = False
+    ) -> list[str]:
+        """按优先级取可以降级尝试的其它对外模型名（优先级数值更大 = 更低一档）。
+
+        只返回启用供应商下的启用模型；`priority` 取该对外模型名所有实例的最小值
+        作为这一档的档位优先级。低于或等于当前档的不返回（不向上回退）。
+        """
+        sql = (
+            "SELECT m.model_name, MIN(m.priority) AS tier "
+            "FROM gw_model m JOIN gw_provider p ON p.id = m.provider_id "
+            "WHERE m.enabled = 1 AND p.enabled = 1 AND m.weight > 0 AND m.model_name <> ?"
+        )
+        if need_stream:
+            sql += " AND m.supports_stream = 1"
+        sql += (
+            " GROUP BY m.model_name HAVING MIN(m.priority) > ? "
+            "ORDER BY tier ASC, m.model_name ASC"
+        )
+        rows = await self._db.fetch_all(sql, (exclude, after_priority))
+        return [row["model_name"] for row in rows]
+
     async def usable_model_names(self) -> list[str]:
         rows = await self._db.fetch_all(
             "SELECT DISTINCT m.model_name FROM gw_model m JOIN gw_provider p ON p.id = m.provider_id "

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -60,6 +61,20 @@ def _header_text(value: str) -> str:
         return text
     except UnicodeEncodeError:
         return quote(text, safe="")
+
+
+_MODEL_FAULT_RE = re.compile(
+    r"model[_ ]?not[_ ]?found|model.*(?:does not exist|not exist|not found|invalid|unsupported)|"
+    r"unknown model|no such model|invalid model|模型.*(?:不存在|未找到|无效|不支持)",
+    re.IGNORECASE,
+)
+
+
+def _is_model_fault(exc: AdapterError) -> bool:
+    """上游明确表示「这个模型 ID / 模型不可用」：应降级到下一优先级，而不是直接拒掉请求。"""
+    if exc.status == 404:
+        return True
+    return exc.status == 400 and bool(_MODEL_FAULT_RE.search(str(exc)))
 
 
 class GatewayError(Exception):
@@ -239,8 +254,11 @@ class Gateway:
                         body, status, headers = await self._call_json(ctx, target)
                     except AdapterError as exc:
                         retriable, code, http_status = classify_error(exc)
+                        model_fault = _is_model_fault(exc)
                         opened = (
-                            self._router.record_failure(target, code) if retriable else False
+                            self._router.record_failure(target, code)
+                            if (retriable or model_fault)
+                            else False
                         )
                         self._audit(
                             ctx,
@@ -257,13 +275,13 @@ class Gateway:
                             code=code,
                             error_type="upstream_error",
                         )
-                        if not retriable:
+                        if not retriable and not model_fault:
                             fatal = True
                             break
                         if opened:
                             self._router.count("breaker_open")
                             break
-                        if target_retries < retry_limit:
+                        if retriable and target_retries < retry_limit:
                             target_retries += 1
                             await self._wait_before_retry(target_retries)
                             continue
@@ -364,9 +382,10 @@ class Gateway:
                             self._router.release(target)
                             holding_slot = False
                             retriable, code, http_status = classify_error(exc)
+                            model_fault = _is_model_fault(exc)
                             opened = (
                                 self._router.record_failure(target, code)
-                                if retriable
+                                if (retriable or model_fault)
                                 else False
                             )
                             self._audit(
@@ -384,13 +403,13 @@ class Gateway:
                                 code=code,
                                 error_type="upstream_error",
                             )
-                            if not retriable:
+                            if not retriable and not model_fault:
                                 fatal = True
                                 break
                             if opened:
                                 self._router.count("breaker_open")
                                 break
-                            if target_retries < retry_limit:
+                            if retriable and target_retries < retry_limit:
                                 target_retries += 1
                                 await self._wait_before_retry(target_retries)
                                 if not self._router.try_acquire(target):
@@ -648,7 +667,27 @@ class Gateway:
                 code="model_not_found",
                 error_type="invalid_request_error",
             )
-        ordered = self._router.order(targets, need_stream=need_stream)
+        # 候选分档：先同对外模型名（同档，可在多个供应商实例之间切换），
+        # 再按优先级数值升序尝试更低一档（priority 越大越低档），实现「贵失败降级到便宜」。
+        tier_rank = min(t.priority for t in targets)
+        groups: list[list[RouteTarget]] = [targets]
+        fallback_names = await self._store.models.fallback_model_names(
+            after_priority=tier_rank, exclude=ctx.model, need_stream=need_stream
+        )
+        for name in fallback_names:
+            fallback_targets = await self._store.models.routes_for(name, need_stream=need_stream)
+            if fallback_targets:
+                groups.append(fallback_targets)
+        # 供应商整体标为 down 的候选统一排到健康供应商之后（仍保留，全部 down 时还能兜底）；
+        # 各组按档位顺序走 order_groups，熔断候选统一沉底。
+        ordered: list[RouteTarget] = []
+        for healthy in (True, False):
+            scoped = [
+                [t for t in group if (t.health_state != "down") == healthy] for group in groups
+            ]
+            scoped = [group for group in scoped if group]
+            if scoped:
+                ordered.extend(self._router.order_groups(scoped))
         if not ordered:
             raise GatewayError(
                 f"模型 {ctx.model} 没有支持流式的可用实例",
@@ -659,7 +698,7 @@ class Gateway:
         logger.debug(
             "trace=%s 候选链：%s",
             ctx.trace_id,
-            [(t.provider_name, t.priority) for t in ordered],
+            [(t.model_name, t.provider_name, t.priority) for t in ordered],
         )
         return ordered
 
