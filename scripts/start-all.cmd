@@ -17,7 +17,7 @@ REM  Config: the gateway reads .env by itself (see gateway/envfile.py).
 REM  The console dev server also reads .env to pick the proxy target
 REM  (GW_ADMIN_PORT, so it follows the admin port automatically).
 REM
-REM  Deps: ..\..\erp-agent\.venv (fastapi/uvicorn/httpx/aiomysql/cryptography)
+REM  Deps: ..\.venv (fastapi/uvicorn/httpx/cryptography) or system Python
 REM        web\node_modules (pnpm install / npm install inside web\)
 REM
 REM  !! THIS FILE IS INTENTIONALLY ASCII-ONLY !!
@@ -30,7 +30,15 @@ REM ============================================================================
 setlocal
 cd /d "%~dp0.."
 
-set PY=..\erp-agent\.venv\Scripts\python.exe
+set "PY=%~dp0..\.venv\Scripts\python.exe"
+if exist "%PY%" goto :py_ready
+where python >nul 2>nul
+if errorlevel 1 (
+  echo [ERROR] Python not found. Create .venv and install requirements.txt first.
+  exit /b 1
+)
+set "PY=python"
+:py_ready
 set TARGET=%1
 if "%TARGET%"=="" set TARGET=all
 
@@ -40,12 +48,6 @@ REM produces a GBK log file -- mixed with uvicorn's ASCII lines and unreadable b
 REM any UTF-8 tool. Observed for real: the startup line became mojibake.
 set PYTHONIOENCODING=utf-8
 set PYTHONUTF8=1
-
-if not exist "%PY%" (
-  echo [ERROR] Python venv not found: %PY%
-  echo         Create .venv under erp-agent and install requirements.txt first.
-  exit /b 1
-)
 
 if "%TARGET%"=="all" goto :start_all
 if "%TARGET%"=="gateway" goto :start_gateway
