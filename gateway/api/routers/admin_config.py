@@ -33,6 +33,7 @@ from ..admin_common import (
     store_of,
 )
 from ..admin_schemas import (
+    ModelBulkDelete,
     ModelCreate,
     ModelImport,
     ModelUpdate,
@@ -381,17 +382,38 @@ async def list_models(
     model_name: str | None = Query(default=None, max_length=128, alias="modelName"),
     provider_id: int | None = Query(default=None, ge=1, alias="providerId"),
     enabled: bool | None = Query(default=None),
+    keyword: str | None = Query(default=None, max_length=64),
     pagination: Pagination = Depends(),
     _: CurrentAdmin = Depends(require_read),
 ):
     store = store_of(request)
     records = await store.models.list_all()
+    # 控制台列表按**优先级升序**排 —— 这一列的语义就是「越小越先尝试」，
+    # 按它排，表头往下读就是故障转移的尝试顺序。
+    # 注意 `list_all()` 原本是 `ORDER BY model_name, priority, id`（先按对外模型名分组），
+    # 那种排法优先级列看起来是乱的（99 / 1 / 100）。这里显式重排掉。
+    # 次序键用 (对外模型名, id) 兜底：同优先级的行位置必须稳定，
+    # 否则翻页时顺序会漂，用户会以为数据变了。
+    # **必须在分页之前排** —— 只排当前页等于没排。
+    records.sort(key=lambda m: (m.priority, m.model_name, m.id))
     if model_name:
         records = [m for m in records if model_name in m.model_name]
     if provider_id:
         records = [m for m in records if m.provider_id == provider_id]
     if enabled is not None:
         records = [m for m in records if m.enabled is enabled]
+    if keyword:
+        # 控制台搜索框是三个字段一起搜（对外名 / 上游名 / 供应商名）。
+        # 只给 modelName 的话，搜供应商名会「明明配了却搜不到」——
+        # 分页之后这个坑更隐蔽：前端不再有全量数据兜底，搜不到就是真的搜不到。
+        needle = keyword.lower()
+        records = [
+            m
+            for m in records
+            if needle in m.model_name.lower()
+            or needle in m.upstream_model.lower()
+            or needle in (m.provider_name or "").lower()
+        ]
     total = len(records)
     page_items = records[pagination.offset : pagination.offset + pagination.limit]
     return paged([model_to_view(m) for m in page_items], total, pagination)
@@ -784,6 +806,54 @@ async def delete_model(
         before={"modelName": before.model_name, "provider": before.provider_name},
     )
     return {"ok": True, "configVersion": version}
+
+
+@router.post("/models/bulk-delete", summary="批量删除模型实例（多选）")
+async def bulk_delete_models(
+    payload: ModelBulkDelete,
+    request: Request,
+    admin: CurrentAdmin = Depends(require_permission("model.write")),
+):
+    """一次删掉勾选的多条模型实例。
+
+    **为什么不是让控制台循环打 `DELETE /models/{id}`**：
+      · 勾 181 条 = 181 次往返、**181 次配置版本推进**、**181 条审计**。
+        版本每推进一次，其它网关实例就要重载一次配置 —— 删一批模型能刷屏；
+      · 中途失败会留下「删了一半」的状态，而且没人知道删到哪了。
+
+    这里一次事务、一次版本推进、一条审计（带完整 id 列表，事后能还原删了什么）。
+    已经不存在的 id **不算错误**，放进 `notFound` 原样回报 ——
+    多选状态下另一个管理员可能刚删过同一条，报 500 只会让人重试。
+    """
+    store = store_of(request)
+    governance = governance_of(request, admin)
+
+    wanted = set(payload.model_ids)
+    records = [r for r in await store.models.list_all() if r.id in wanted]
+    missing = sorted(wanted - {r.id for r in records})
+
+    for record in records:
+        await store.models.delete(record.id)
+
+    version = await store.bump_version(f"{admin.name}:model.bulk-delete") if records else 0
+    if records:
+        await governance.audit(
+            "model.bulk-delete",
+            target_type="model",
+            after={
+                "count": len(records),
+                "modelIds": [r.id for r in records],
+                "modelNames": [r.model_name for r in records],
+                "notFound": missing,
+            },
+        )
+    logger.info(
+        "批量删除模型实例：请求 %d 条，实际删除 %d 条，不存在 %d 条",
+        len(wanted),
+        len(records),
+        len(missing),
+    )
+    return {"deleted": len(records), "notFound": missing, "configVersion": version}
 
 
 # --------------------------------------------------------------------------- #

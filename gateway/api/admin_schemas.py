@@ -192,19 +192,35 @@ class ModelImport(ApiModel):
 
     对外模型名默认**等于**上游名（所见即所得）；想给业务方一个稳定别名时，
     用 `aliases` 单独指定，或在导入后再逐条改。
+
+    默认 `enabled=False` —— **导入 ≠ 上线**：上游清单里混着调不通的模型
+    （TTS / ASR / 向量 / 生图…），直接启用会让它们参与调度、污染故障转移。
+    控制台的路径是 导入（停用）→ 批量探测能力 → 只启用探测通过的。
     """
 
     provider_id: int = Field(ge=1)
-    upstream_models: list[str] = Field(min_length=1, max_length=200)
+    # 上限 1000 而不是 200：上游 `/models` 动辄上百个（DashScope 一个账号 198 个），
+    # 控制台「全选当前筛选」很容易越过 200，那时会吃一个 422 ——
+    # 用户看到的是「点了导入啥也没发生」，而不是「选太多了」。
+    upstream_models: list[str] = Field(min_length=1, max_length=1000)
     weight: int = Field(default=100, ge=0, le=100_000)
     priority: int = Field(default=100, ge=1, le=10_000)
-    enabled: bool = True
+    enabled: bool = False
     supports_stream: bool = True
     price_in: float = Field(default=0.0, ge=0, le=100_000)
     price_out: float = Field(default=0.0, ge=0, le=100_000)
     aliases: dict[str, str] = Field(
         default_factory=dict, description="上游模型名 → 对外模型名；不给则两者相同"
     )
+
+
+class ModelBulkDelete(ApiModel):
+    """多选删除：一次删掉勾选的多条模型实例。
+
+    不让控制台循环打 `DELETE /models/{id}` 的原因见路由侧注释。
+    """
+
+    model_ids: list[int] = Field(min_length=1, max_length=1000)
 
 
 # --------------------------------------------------------------------------- #
