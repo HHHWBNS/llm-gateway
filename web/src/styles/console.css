@@ -182,6 +182,23 @@ button {
   flex-direction: column;
 }
 
+/* 「商标 + 名字」的横向排布：表格单元格、下拉选项、描述项共用。
+   商标位 flex:none 不参与压缩，名字自己吃省略号（需要完整值时外层用 show-overflow-tooltip）。 */
+.cp-logo-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.cp-logo-cell > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cp-user-meta strong {
   font-size: 12px;
   font-weight: 500;
@@ -307,8 +324,11 @@ button {
 }
 
 .cp-page {
-  max-width: 1320px;
-  margin: 0 auto;
+  /* 刻意**不设 max-width**。
+     这是个表格为主的控制台，宽度就是信息量 —— 原来这里写的是
+     `max-width: 1320px; margin: 0 auto`，在宽屏上两边各空出几十上百像素，
+     而顶栏 `.cp-topbar` 是通栏的，两者一对齐就看出「页面没铺满」。
+     真正需要限宽的是长文本段落，那种限制该加在段落自己身上，不该加在整页上。 */
   width: 100%;
 }
 
@@ -346,6 +366,125 @@ button {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+/* 运维组 / 创建组的分隔线。EP 默认 height:1em，在 24px 的 small 按钮旁偏矮。 */
+.cp-page-actions .el-divider--vertical {
+  height: 18px;
+  margin: 0 4px;
+}
+
+/* 表格空态：不是一句灰字，而是「说明 + 下一步动作」。
+   否则空表就是死路（原文案写着「先新增一个」，页面上却没有那个按钮）。 */
+.cp-empty {
+  padding: 18px 0 20px;
+}
+
+.cp-empty p {
+  margin: 0;
+  color: var(--cp-text-dim);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.cp-empty-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 从上游导入模型：过滤 + 分组 + 统计                                           */
+/* 背景：上游 `/models` 给的是「账号能用的全部模型」，DashScope 一个账号就 198 个， */
+/* 其中 TTS/ASR/向量/生图在这个网关里调不通。以前这里没有搜索、没有分类、         */
+/* 还默认全选，点一下就 198 条全进调度表。                                       */
+/* -------------------------------------------------------------------------- */
+.cp-import {
+  width: 100%;
+}
+
+.cp-import-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.cp-import-bar__actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cp-import-stats {
+  font-size: 12px;
+  color: var(--cp-text-dim);
+  margin-bottom: 8px;
+}
+
+.cp-import-stats strong {
+  color: var(--cp-text);
+  font-weight: 600;
+}
+
+.cp-import-list {
+  border: 1px solid var(--cp-border);
+  border-radius: 6px;
+  background: var(--cp-code-bg);
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.cp-import-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cp-text-dim);
+  margin-bottom: 6px;
+}
+
+.cp-import-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-bottom: 10px;
+}
+
+.cp-import-none {
+  font-size: 12px;
+  color: var(--cp-text-soft);
+}
+
+.cp-import-folded {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--cp-text-dim);
+  border-top: 1px dashed var(--cp-border);
+  padding-top: 8px;
+}
+
+.cp-import-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--cp-text-dim);
+}
+
+.cp-import-enabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-import-enabled__tip {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--cp-text-dim);
+  max-width: 320px;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -561,10 +700,48 @@ button {
   line-height: 1.55;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 表格：行高必须一致 —— 单元格一律不换行                                      */
+/*                                                                            */
+/* EP 默认是 `.cell { white-space: normal }`，所以长模型名、长说明会换行、       */
+/* 把那一行撑得比别家高，整张表参差不齐。这里统一锁成 nowrap，配合              */
+/* `show-overflow-tooltip`（已在各 <el-table> 上开启）悬停看全文，               */
+/* 既不丢信息也不破行高。                                                      */
+/* .cp-cap-cell / .cp-actions-cell / .cp-logo-cell 是 flex 容器，               */
+/* 自己决定排布，这条规则只是继承过来的 white-space，不影响它们。                */
+/* -------------------------------------------------------------------------- */
+.el-table .cell {
+  white-space: nowrap;
+}
+
 .cp-table-footer {
   margin-top: 12px;
   display: flex;
   justify-content: flex-end;
+}
+
+/* 多选批量操作条：勾了行才出现，插在卡片头和表格之间 ——
+   不占页头（页头不放任何操作按钮），也不挤走搜索框。 */
+.cp-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  background: var(--cp-accent-soft);
+  border: 1px solid #c7dcfb;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--cp-text-secondary);
+}
+
+.cp-bulk-bar__count {
+  margin-right: auto;
+}
+
+.cp-bulk-bar__count strong {
+  color: var(--cp-accent);
+  font-weight: 600;
 }
 
 .cp-clickable-table .el-table__row {
@@ -586,17 +763,70 @@ button {
   white-space: nowrap;
 }
 
+/* 列头问号：像「优先级」这种**只在组内比较**的字段，光看列名读不出作用域，
+   会读成全局排名 —— 99 / 1 / 100 三条不同模型名放一起尤其误导。 */
+.cp-th-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.cp-th-tip__icon {
+  color: var(--cp-text-soft);
+  font-size: 13px;
+  cursor: help;
+}
+
+.cp-th-tip__icon:hover {
+  color: var(--cp-accent);
+}
+
+.cp-th-tip__body {
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.cp-th-tip__body > strong {
+  display: block;
+  color: var(--cp-text);
+}
+
+.cp-th-tip__body p {
+  margin: 5px 0 0;
+}
+
+.cp-th-tip__body p strong {
+  color: var(--cp-text);
+}
+
+/* 操作列：按钮必须永远在同一行。
+   EP 的 `.el-table .cell` 是 `white-space: normal`（只有带 show-overflow-tooltip
+   的列才拿到 nowrap），所以「探测能力 / 编辑 / 删除」会换行、把行高撑开，
+   和左边各列对不齐 —— 「删除」掉到第二行就是这么来的。
+   这里用 flex（默认 nowrap）锁死一行；列宽另外留了 loading 转圈的余量。 */
+.cp-actions-cell {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+/* 行高必须一致：**不换行**。EP 的 .cell 是 white-space:normal，
+   这里 flex-wrap 一开就会把「视觉」这类尾部标签甩到第二行、把整行撑高，
+   和左边各列对不齐。放不下就横向裁掉 —— 点这一格会弹能力详情，信息不丢。 */
 .cp-cap-cell {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
   cursor: pointer;
 }
 
 .cp-cap-tag {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 3px;
   font-size: 11px;
   line-height: 18px;
@@ -604,6 +834,7 @@ button {
   background: var(--cp-panel-2);
   color: var(--cp-text-soft);
   white-space: nowrap;
+  flex: none; /* 不参与压缩：宁可裁掉最后一个，也不要每个都挤变形 */
 }
 
 .cp-cap-tag.ok {
@@ -791,13 +1022,17 @@ button {
 /* -------------------------------------------------------------------------- */
 .cp-toast-stack {
   position: fixed;
-  top: 14px;
-  right: 16px;
+  /* 顶部居中：46px 顶栏 + 12px 间距。
+     靠右会压住页面标题与操作按钮区 —— 提示一出来就把要点的东西盖了。 */
+  top: 58px;
+  left: 0;
+  right: 0;
   z-index: 4000;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
-  width: min(340px, calc(100vw - 32px));
+  padding: 0 16px;
   pointer-events: none;
 }
 
@@ -806,6 +1041,7 @@ button {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  width: min(420px, 100%);
   background: #ffffff;
   border: 1px solid var(--cp-border);
   border-radius: 8px;
@@ -891,6 +1127,7 @@ button {
   color: var(--cp-text);
 }
 
+/* 提示从上方落下（顶部居中），不是从右侧滑入 */
 .cp-toast-enter-active,
 .cp-toast-leave-active {
   transition: opacity 0.18s ease, transform 0.18s ease;
@@ -899,7 +1136,92 @@ button {
 .cp-toast-enter-from,
 .cp-toast-leave-to {
   opacity: 0;
-  transform: translateX(14px);
+  transform: translateY(-10px);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 居中确认框                                                                  */
+/* 和冒泡提示是两回事：提示是「已经发生的事」，扫一眼就过去、自动消失；            */
+/* 确认是「还没发生、要你表态的事」，必须居中挡住页面，逼你点一个再往下走。        */
+/* -------------------------------------------------------------------------- */
+.cp-confirm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 5000; /* 盖在提示（4000）之上：确认期间不该再有提示窜出来抢焦点 */
+  background: rgba(17, 24, 39, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  outline: none; /* 打开时会被聚焦（让 Tab 第一站落在「取消」上），但不画焦点框 */
+}
+
+.cp-confirm-box {
+  width: min(440px, 100%);
+  background: var(--cp-panel);
+  border-radius: 10px;
+  padding: 20px 22px 18px;
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.28);
+}
+
+.cp-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+
+.cp-confirm-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  color: var(--cp-warn);
+  font-size: 16px;
+}
+
+.cp-confirm-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--cp-text);
+}
+
+/* 按 \n 分段：确认框要写得下「会发生什么 + 为什么危险 + 更稳的做法」三段 */
+.cp-confirm-message {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--cp-text-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.cp-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.cp-confirm-enter-active,
+.cp-confirm-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.cp-confirm-enter-active .cp-confirm-box,
+.cp-confirm-leave-active .cp-confirm-box {
+  transition: transform 0.16s ease;
+}
+
+.cp-confirm-enter-from,
+.cp-confirm-leave-to {
+  opacity: 0;
+}
+
+.cp-confirm-enter-from .cp-confirm-box,
+.cp-confirm-leave-to .cp-confirm-box {
+  transform: translateY(-8px) scale(0.98);
 }
 
 /* -------------------------------------------------------------------------- */

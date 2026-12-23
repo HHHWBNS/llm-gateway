@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api, type ApiKeyRow, type KeyCreated, type ModelInstance, type Paged } from '../api'
-import { showToast, state } from '../store'
+import { confirmDialog, showToast, state } from '../store'
 
 const rows = ref<ApiKeyRow[]>([])
 const models = ref<ModelInstance[]>([])
@@ -43,8 +43,8 @@ async function load(): Promise<void> {
     })
     rows.value = result.items
     total.value = result.total
-    const modelPage = await api.get<Paged<ModelInstance>>('/admin/v1/models', { pageSize: 200 })
-    models.value = modelPage.items
+    // 选择器要全量：以前写死 `pageSize: 200`，模型超过 200 个就「选不到」后面的。
+    models.value = await api.getAll<ModelInstance>('/admin/v1/models')
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
@@ -110,7 +110,11 @@ async function save(): Promise<void> {
 }
 
 async function revoke(row: ApiKeyRow): Promise<void> {
-  if (!window.confirm(`确认吊销「${row.name}」？吊销后使用该密钥的请求会立即 401，且不可恢复。`)) return
+  const ok = await confirmDialog(
+    `确认吊销「${row.name}」？\n吊销后使用该密钥的请求会立即 401，且不可恢复。`,
+    { confirmText: '吊销', title: '吊销 API 密钥' },
+  )
+  if (!ok) return
   try {
     const result = await api.post<{ configVersion: number; evicted: number }>(
       `/admin/v1/keys/${row.id}/revoke`,
@@ -124,7 +128,11 @@ async function revoke(row: ApiKeyRow): Promise<void> {
 }
 
 async function resetQuota(row: ApiKeyRow): Promise<void> {
-  if (!window.confirm(`确认清零「${row.name}」本月的限流计数？审计与账单不受影响。`)) return
+  const ok = await confirmDialog(
+    `确认清零「${row.name}」本月的限流计数？\n审计与账单不受影响。`,
+    { confirmText: '清零', title: '清零限流计数' },
+  )
+  if (!ok) return
   try {
     await api.post(`/admin/v1/keys/${row.id}/reset-quota`)
     showToast('已清零网关侧本月限流计数')
@@ -216,7 +224,7 @@ onMounted(load)
           <el-button size="small" :loading="loading" @click="page = 1; load()">查询</el-button>
         </div>
       </div>
-      <el-table :data="rows" size="small" v-loading="loading" empty-text="还没有密钥">
+      <el-table :data="rows" size="small" v-loading="loading" empty-text="还没有密钥" show-overflow-tooltip>
         <el-table-column label="名称" width="130" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="cp-key-name">{{ row.name }}</span>
@@ -295,26 +303,28 @@ onMounted(load)
             <span class="cp-cell-muted">{{ row.lastUsedAt || '从未使用' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="164" fixed="right">
+        <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="canWrite" link size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button
-              v-if="canWrite && row.status !== 'revoked'"
-              link
-              size="small"
-              @click="resetQuota(row)"
-            >
-              清零计数
-            </el-button>
-            <el-button
-              v-if="canWrite && row.status !== 'revoked'"
-              link
-              size="small"
-              type="danger"
-              @click="revoke(row)"
-            >
-              吊销
-            </el-button>
+            <div class="cp-actions-cell">
+              <el-button v-if="canWrite" link size="small" @click="openEdit(row)">编辑</el-button>
+              <el-button
+                v-if="canWrite && row.status !== 'revoked'"
+                link
+                size="small"
+                @click="resetQuota(row)"
+              >
+                清零计数
+              </el-button>
+              <el-button
+                v-if="canWrite && row.status !== 'revoked'"
+                link
+                size="small"
+                type="danger"
+                @click="revoke(row)"
+              >
+                吊销
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>

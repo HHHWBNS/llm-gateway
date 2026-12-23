@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import {
   api,
+  type BulkDeleteResult,
   type CapabilityEntry,
   type CapabilityProbeBatch,
   type CapabilityProbeResponse,
@@ -15,15 +16,33 @@ import {
   type ProviderPreset,
   type QuickAddResult,
 } from '../api'
-import { showToast, state } from '../store'
+import { confirmDialog, showToast, state } from '../store'
+import { QuestionFilled } from '@element-plus/icons-vue'
+import ProviderLogo from '../components/ProviderLogo.vue'
 
 const providers = ref<Provider[]>([])
+/** 模型实例**只有当前页** —— 分页是服务端的，翻页/搜索都重新打接口。 */
 const models = ref<ModelInstance[]>([])
 const plugins = ref<PluginInfo[]>([])
+/** 供应商 + 插件的加载态（模型实例表有自己的 `modelLoading`，翻页不该让供应商表也转圈） */
 const loading = ref(false)
+const modelLoading = ref(false)
 const canWrite = computed(() => state.permissions.includes('model.write'))
 const providerKeyword = ref('')
 const modelKeyword = ref('')
+
+/** 模型实例表的分页参数。
+ *
+ * 以前是 `pageSize: 200` 写死 + 客户端过滤，两个坑叠在一起：
+ *   ① 后端 `pageSize` 上限就是 200 —— 第 201 条起**静默消失**，不报错、不提示，
+ *      `total` 变了但前端根本不看 `total`；
+ *   ② 搜索是在「已加载的那 200 条」里搜，不是全库搜 —— 搜不到会让人以为没配过。
+ * 现在翻页和搜索都交给后端。 */
+const modelPageNo = ref(1)
+const modelPageSize = ref(50)
+const modelTotal = ref(0)
+
+/** 供应商保持**客户端**过滤：它全量在内存里（见 load），而且只有几十条的量级。 */
 const filteredProviders = computed(() => {
   const kw = providerKeyword.value.trim().toLowerCase()
   if (!kw) return providers.value
@@ -31,13 +50,23 @@ const filteredProviders = computed(() => {
     [p.name, p.pluginName, p.baseUrl, p.remark ?? ''].some((text) => text.toLowerCase().includes(kw)),
   )
 })
-const filteredModels = computed(() => {
-  const kw = modelKeyword.value.trim().toLowerCase()
-  if (!kw) return models.value
-  return models.value.filter((m) =>
-    [m.modelName, m.upstreamModel, m.providerName].some((text) => text.toLowerCase().includes(kw)),
-  )
+
+/** 搜索已下放后端，所以要防抖：每敲一个字母打一次接口会把管理面打爆。
+ *  同时把页码拨回第 1 页 —— 停在第 5 页搜一个只在第 1 页命中的词，会看到一张空表。 */
+let modelSearchTimer: ReturnType<typeof setTimeout> | undefined
+watch(modelKeyword, () => {
+  clearTimeout(modelSearchTimer)
+  modelSearchTimer = setTimeout(() => {
+    modelPageNo.value = 1
+    void loadModels()
+  }, 300)
 })
+
+/** 按 id 找供应商：模型实例表里只有 providerId，商标要认域名/插件得把记录捞出来。
+ *  表格是纯展示，找不到就退回只用名字匹配（商标库有名字关键词兜底）。 */
+function providerOf(id: number): Provider | undefined {
+  return providers.value.find((p) => p.id === id)
+}
 
 /** 插件默认上游地址 —— 用来省掉「去翻文档记 baseUrl」。
     来源是后端 `/plugins` 里各适配器自己声明的 defaultBaseUrl，不在这里硬编码。 */
@@ -238,7 +267,11 @@ async function saveProvider(): Promise<void> {
 }
 
 async function removeProvider(row: Provider): Promise<void> {
-  if (!window.confirm(`确认删除供应商「${row.name}」？其下的 ${row.modelCount} 条模型实例会一并删除。`)) return
+  const ok = await confirmDialog(
+    `确认删除供应商「${row.name}」？\n其下的 ${row.modelCount} 条模型实例会一并删除。`,
+    { confirmText: '删除', title: '删除供应商' },
+  )
+  if (!ok) return
   try {
     const result = await api.del<{ deletedModels: number; configVersion: number }>(
       `/admin/v1/providers/${row.id}`,
@@ -251,7 +284,12 @@ async function removeProvider(row: Provider): Promise<void> {
   }
 }
 
+/** 正在探活的供应商行 id（0 = 没有）。行内「探活」是同步接口，不加锁用户会连点重发。 */
+const healthRowId = ref(0)
+
 async function checkHealth(row: Provider): Promise<void> {
+  if (healthRowId.value) return
+  healthRowId.value = row.id
   try {
     const result = await api.post<{ state: string; error: string | null }>(
       `/admin/v1/providers/${row.id}/health`,
@@ -260,17 +298,8 @@ async function checkHealth(row: Provider): Promise<void> {
     await load()
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : '健康检查失败', 'error')
-  }
-}
-
-/** 批量探活：逐供应商试连上游，同时把结果回填到模型实例的健康位。 */
-async function healthCheckAll(): Promise<void> {
-  try {
-    const result = await api.post<{ total: number; healthy: number }>('/admin/v1/health-check')
-    showToast(`已探活 ${result.total} 个启用供应商，其中 ${result.healthy} 个正常`)
-    await load()
-  } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '批量健康检查失败', 'error')
+  } finally {
+    healthRowId.value = 0
   }
 }
 
@@ -280,15 +309,83 @@ const importProviderId = ref(0)
 const importProbe = ref<ProbeResult | null>(null)
 const importSelected = ref<string[]>([])
 const importBusy = ref(false)
-const importDefaults = reactive({ priority: 100, weight: 100 })
+/** 该供应商已建过的对外模型名 —— 界面上直接灰掉，省得勾完才发现后端全跳过了 */
+const importKnown = ref<Set<string>>(new Set())
+/** 对清单做本地过滤：198 个里挑几个，光靠一条 240px 的滚动条是挑不动的 */
+const importKeyword = ref('')
+/** 默认只看「疑似对话模型」—— 其它那批在这个网关里根本调不通 */
+const importHideOther = ref(true)
+const importDefaults = reactive({
+  priority: 100,
+  weight: 100,
+  /** 默认**停用**：导入 ≠ 上线。调不通的模型一旦启用就会参与调度、污染故障转移。
+   *  正确路径是 导入 → 批量探测能力 → 只启用探测通过的。 */
+  enabled: false,
+})
+
+/** 上游 `/models` 给的是「这个账号能碰的**全部**模型」，不是「对话模型」：
+ *  DashScope 一个账号就有 `speech-02-*`(ASR)、`cosyvoice`/`qwen-tts`(TTS)、
+ *  `text-embedding-*`(向量)、`qwen-image`/`wan2.2`(生图)……
+ *  而这是个 chat-completion 网关，那些调用一律打不通。
+ *  上游不返回类型元数据，只能按名字判；**判错了也不丢** ——
+ *  「其它」组照样显示、可手动勾，这里只决定「默认展示/默认勾谁」。 */
+const NON_CHAT_RE =
+  /(speech|asr|tts|audio|voice|sound|music|song|sambert|cosyvoice|paraformer|transcribe|whisper|embedding|embed|rerank|sparse|text2vec|vector|image|img|draw|diffusion|dalle|veo|ocr|caption|video|t2v|i2v|moderation)/i
+
+function isLikelyChatModel(name: string): boolean {
+  return !NON_CHAT_RE.test(name)
+}
+
+/** 当前搜索词命中的清单（还没分组） */
+const importMatched = computed(() => {
+  const list = importProbe.value?.models ?? []
+  const kw = importKeyword.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter((name) => name.toLowerCase().includes(kw))
+})
+const importMatchedChat = computed(() => importMatched.value.filter(isLikelyChatModel))
+const importMatchedOther = computed(() => importMatched.value.filter((n) => !isLikelyChatModel(n)))
+/** 统计行用的是**全量**数字（不受搜索影响），否则「上游 198」会随着搜索变来变去 */
+const importChatTotal = computed(
+  () => (importProbe.value?.models ?? []).filter(isLikelyChatModel).length,
+)
+const importOtherTotal = computed(
+  () => (importProbe.value?.models ?? []).length - importChatTotal.value,
+)
+
+/** 「选中当前 N 个」只作用于**筛选结果**，不碰筛选之外的 ——
+ *  这是「全量导入」翻车的根源：勾选范围必须永远等于屏幕上看得见的范围。 */
+function selectImportVisible(): void {
+  const names = importHideOther.value ? importMatchedChat.value : importMatched.value
+  importSelected.value = [...new Set([...importSelected.value, ...names])]
+}
+
+function clearImportSelection(): void {
+  importSelected.value = []
+}
+
+/** 还没有供应商时，「导入模型 / 手动加模型」两条路都走不通（下拉是空的、保存也找不到上游）。
+ *  与其让人打开一个填不了的对话框，不如直接把人送去「快速接入」。返回 true = 已经改道，调用方直接 return。 */
+function needProviderFirst(): boolean {
+  if (providers.value.length) return false
+  showToast('还没有供应商，先用「快速接入」建一个', 'warning')
+  void openQuick()
+  return true
+}
 
 /** 打开导入对话框：选了供应商就立刻探一次，省掉一次点击 */
 async function openImport(providerId?: number): Promise<void> {
+  if (needProviderFirst()) return
   importProviderId.value = providerId ?? providers.value[0]?.id ?? 0
   importSelected.value = []
   importProbe.value = null
+  importKnown.value = new Set()
+  importKeyword.value = ''
+  importHideOther.value = true
   importDefaults.priority = 100
   importDefaults.weight = 100
+  // 默认停用（导入 ≠ 上线），每次打开都回到这个安全值，免得上次顺手开了就一路沿用
+  importDefaults.enabled = false
   importDialog.value = true
   if (importProviderId.value) await probeForImport()
 }
@@ -308,13 +405,16 @@ async function probeForImport(): Promise<void> {
       providerId: importProviderId.value,
     })
     if (importProbe.value.ok) {
-      // 默认全选「还没建过的」，已存在的由后端跳过（并回报）
-      const known = new Set(
-        models.value
-          .filter((m) => m.providerId === importProviderId.value)
-          .map((m) => m.modelName),
-      )
-      importSelected.value = importProbe.value.models.filter((name) => !known.has(name))
+      // 「哪些已建过」是**跨页**的集合运算，不能拿当前页的 models.value 算 ——
+      // 分页后它只有 50 条，标记会漏。
+      const existing = await api.getAll<ModelInstance>('/admin/v1/models', {
+        providerId: importProviderId.value,
+      })
+      importKnown.value = new Set(existing.map((m) => m.modelName))
+      // **一个都不默认勾**。以前这里默认勾中「所有未建过的」，打开对话框就是 198 个、
+      // 点一下全进去 —— 而上游清单里大半是 TTS/ASR/向量/生图，在这个网关里调不通。
+      // 勾选权交回给人，配上面的过滤框慢慢挑。
+      importSelected.value = []
     }
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : '拉取失败', 'error')
@@ -335,11 +435,13 @@ async function doImport(): Promise<void> {
       upstreamModels: importSelected.value,
       priority: importDefaults.priority,
       weight: importDefaults.weight,
+      enabled: importDefaults.enabled,
     })
     const parts = [`已建 ${result.createdCount} 条`]
+    if (!importDefaults.enabled) parts.push('停用状态，探测通过后再启用')
     if (result.skipped.length) parts.push(`跳过已存在 ${result.skipped.length} 条`)
     if (result.failed.length) parts.push(`失败 ${result.failed.length} 条`)
-    showToast(parts.join('，'))
+    showToast(parts.join('，'), result.failed.length ? 'warning' : 'success')
     importDialog.value = false
     await load()
   } catch (exc) {
@@ -362,50 +464,15 @@ const modelForm = reactive({
   supportsStream: true,
 })
 
-/** 模型表单里的「上游有哪些模型」下拉：按需拉取，不拉就一直空着 */
-const upstreamOptions = ref<string[]>([])
-const upstreamFetching = ref(false)
-
 /** 「对外模型名」是否被人工改过：没改过就让它跟着上游名走 */
 const modelNameTouched = ref(false)
 
-async function fetchUpstreamForModelForm(): Promise<void> {
-  const provider = providers.value.find((p) => p.id === modelForm.providerId)
-  if (!provider) {
-    showToast('先选供应商', 'warning')
-    return
-  }
-  upstreamFetching.value = true
-  try {
-    const result = await api.post<ProbeResult>('/admin/v1/providers/probe', {
-      plugin: provider.plugin,
-      baseUrl: provider.baseUrl,
-      providerId: provider.id,
-    })
-    if (result.ok) {
-      upstreamOptions.value = result.models
-      showToast(`拉到 ${result.count} 个模型，点「上游模型名」下拉选一个`)
-    } else {
-      upstreamOptions.value = []
-      showToast(`拉不到清单：${result.error ?? '未知原因'}（可以手工填模型名）`, 'warning')
-    }
-  } catch (exc) {
-    showToast(exc instanceof Error ? exc.message : '拉取失败', 'error')
-  } finally {
-    upstreamFetching.value = false
-  }
-}
-
-/** 从下拉选上游模型时，把「对外模型名」也一并填上（大多数人就想保持一致）。
+/** 从上游选模型时，把「对外模型名」也一并填上（大多数人就想保持一致）。
  *
  *  **为什么要「没被人工改过才填」**：对外模型名是调用方请求时用的名字，
  *  改成跟上游一致会把已经对接好的调用方打断。所以只在「新建 + 用户还没自己填过」
  *  时才自动跟随 —— 帮人填对，但不擅自动已经定下来的名字。
  */
-function onUpstreamPicked(value: string): void {
-  if (!modelNameTouched.value) modelForm.modelName = value
-}
-
 function syncModelNameFromUpstream(): void {
   if (!modelNameTouched.value && modelForm.upstreamModel) {
     modelForm.modelName = modelForm.upstreamModel
@@ -525,6 +592,8 @@ async function probeAllModels(): Promise<void> {
 }
 
 function openModel(row?: ModelInstance): void {
+  // 新建（不带 row）才需要供应商；从表格行点「编辑」时供应商必然存在
+  if (!row && needProviderFirst()) return
   editingModel.value = row ?? null
   modelForm.providerId = row?.providerId ?? providers.value[0]?.id ?? 0
   modelForm.modelName = row?.modelName ?? ''
@@ -535,7 +604,6 @@ function openModel(row?: ModelInstance): void {
   modelForm.priority = row?.priority ?? 100
   modelForm.enabled = row?.enabled ?? true
   modelForm.supportsStream = row?.supportsStream ?? true
-  upstreamOptions.value = []
   modelDialog.value = true
 }
 
@@ -550,12 +618,12 @@ async function saveModel(): Promise<void> {
   }
   // 改已有实例的对外名 = 打断所有调用方，必须让人确认而不是顺手改掉
   if (editingModel.value && modelForm.modelName !== editingModel.value.modelName) {
-    const ok = window.confirm(
-      `要把「对外模型名」从 ${editingModel.value.modelName} 改成 ${modelForm.modelName}？\n\n` +
+    const ok = await confirmDialog(
+      `要把「对外模型名」从 ${editingModel.value.modelName} 改成 ${modelForm.modelName}？\n` +
         '这个名字是调用方请求时填的。改完调用方不改，请求会直接 404，\n' +
-        '而且连续失败会触发调用方的熔断（要等冷却）。\n\n' +
-        '更稳的做法：先新增一条新名字的实例，让调用方切过去，确认没问题再删旧的。\n\n' +
-        '确定现在直接改吗？',
+        '而且连续失败会触发调用方的熔断（要等冷却）。\n' +
+        '更稳的做法：先新增一条新名字的实例，让调用方切过去，确认没问题再删旧的。',
+      { confirmText: '仍要改', title: '改名会影响所有调用方' },
     )
     if (!ok) return
   }
@@ -575,13 +643,63 @@ async function saveModel(): Promise<void> {
 }
 
 async function removeModel(row: ModelInstance): Promise<void> {
-  if (!window.confirm(`确认删除模型实例「${row.modelName}@${row.providerName}」？`)) return
+  const ok = await confirmDialog(
+    `确认删除模型实例「${row.modelName}@${row.providerName}」？`,
+    { confirmText: '删除', title: '删除模型实例' },
+  )
+  if (!ok) return
   try {
     await api.del(`/admin/v1/models/${row.id}`)
+    // 单条删也要把它从跨页保留的勾选里摘掉，否则批量删除时会带上一个已不存在的 id
+    modelTableRef.value?.toggleRowSelection(row, false)
     showToast('已删除')
     await load()
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : '删除失败', 'error')
+  }
+}
+
+/* ---------------- 多选批量删除 ---------------- */
+
+/** 表格模板引用：用来清掉表头勾选（`el-table` 没有直接的数据绑定入口）。 */
+const modelTableRef = ref<{
+  clearSelection: () => void
+  toggleRowSelection: (row: ModelInstance, selected?: boolean) => void
+} | null>(null)
+/** 当前勾选的模型实例。开了 `reserve-selection`，**跨页也会保留** ——
+ *  清理 181 条垃圾模型本来就要翻好几页，选到一半被翻页清掉会很崩溃。 */
+const selectedModels = ref<ModelInstance[]>([])
+const bulkDeleting = ref(false)
+
+function clearModelSelection(): void {
+  modelTableRef.value?.clearSelection()
+}
+
+async function bulkDeleteModels(): Promise<void> {
+  const ids = selectedModels.value.map((m) => m.id)
+  if (!ids.length) return
+  const ok = await confirmDialog(
+    `确认删除选中的 ${ids.length} 条模型实例？\n` +
+      '删除后调用方按这些「对外模型名」请求会直接 404，且不可恢复。',
+    { confirmText: `删除 ${ids.length} 条`, title: '批量删除模型实例' },
+  )
+  if (!ok) return
+  bulkDeleting.value = true
+  try {
+    // 一次请求、一次配置版本推进、一条审计 —— 而不是循环打 181 次 DELETE
+    //（那会推进 181 次版本，其它网关实例跟着重载 181 次配置）。
+    const result = await api.post<BulkDeleteResult>('/admin/v1/models/bulk-delete', {
+      modelIds: ids,
+    })
+    const parts = [`已删除 ${result.deleted} 条`]
+    if (result.notFound.length) parts.push(`${result.notFound.length} 条已不存在`)
+    showToast(parts.join('，'), result.notFound.length ? 'warning' : 'success')
+    clearModelSelection()
+    await load()
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : '批量删除失败', 'error')
+  } finally {
+    bulkDeleting.value = false
   }
 }
 
@@ -608,21 +726,42 @@ function healthLabel(state: string): string {
   return map[state] ?? state
 }
 
+async function loadModels(): Promise<void> {
+  modelLoading.value = true
+  try {
+    const page = await api.get<Paged<ModelInstance>>('/admin/v1/models', {
+      page: modelPageNo.value,
+      pageSize: modelPageSize.value,
+      keyword: modelKeyword.value.trim() || undefined,
+    })
+    models.value = page.items
+    modelTotal.value = page.total
+    // 删掉当前页最后一条（或搜索把本页清空）会停在一张空表上：
+    // 自动往前挪一页再拉一次，否则用户看到「0 条」会以为数据没了。
+    if (!page.items.length && modelPageNo.value > 1) {
+      modelPageNo.value -= 1
+      await loadModels()
+    }
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : '加载模型实例失败', 'error')
+  } finally {
+    modelLoading.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   try {
-    // 两个列表接口都走统一分页包装（{items,total,page,pageSize,pages}），
-    // 这里只取第一页：供应商/模型实例在单机规模下不会是几百条。
-    const providerPage = await api.get<Paged<Provider>>('/admin/v1/providers', { pageSize: 200 })
-    providers.value = providerPage.items
-    const modelPage = await api.get<Paged<ModelInstance>>('/admin/v1/models', { pageSize: 200 })
-    models.value = modelPage.items
     plugins.value = await api.get<PluginInfo[]>('/admin/v1/plugins')
+    // 供应商**不分页展示**，但必须拉全：4 处下拉（导入 / 模型表单 / 空态）和
+    // providerOf 都吃全量。后端 pageSize 上限 200，超过就逐页拼。
+    providers.value = await api.getAll<Provider>('/admin/v1/providers')
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : '加载失败', 'error')
   } finally {
     loading.value = false
   }
+  await loadModels()
 }
 
 onMounted(load)
@@ -635,15 +774,10 @@ onMounted(load)
         <h2>模型管理</h2>
         <p>配置上游连接与对外模型；同名多实例按优先级故障转移，同优先级内按权重平滑轮询。</p>
       </div>
-      <div class="cp-page-actions">
-        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-        <el-button v-if="canWrite" size="small" @click="healthCheckAll">批量健康检查</el-button>
-        <el-button v-if="canWrite" size="small" type="primary" @click="openQuick">
-          快速接入（填密钥 + 选模型）
-        </el-button>
-        <el-button v-if="canWrite" size="small" @click="openImport()">从上游导入模型</el-button>
-        <el-button v-if="canWrite" size="small" plain @click="openModel()">高级：手动加模型实例</el-button>
-      </div>
+      <!-- 刻意不放操作按钮：创建动作全部跟对象走（供应商卡片「新增供应商」、
+           模型卡片「新增模型」），运维动作在行内（探活 / 编辑 / 删除）。
+           「刷新」也是多余的 —— 每次改动后代码都会重新 load，
+           而健康状态只会在探活时变，探活本身已经带回最新结果。 -->
     </div>
 
     <div class="cp-notice info">
@@ -658,21 +792,43 @@ onMounted(load)
           <h3>供应商（上游连接）</h3>
           <div class="desc">地址 + 密钥 + 适配器插件 + 超时 + 并发上限；密钥只写入不回显</div>
         </div>
-        <el-input
-          v-model="providerKeyword"
-          placeholder="搜索供应商..."
-          size="small"
-          clearable
-          style="width: 200px"
-        />
+        <div class="cp-row">
+          <el-input
+            v-model="providerKeyword"
+            placeholder="搜索供应商..."
+            size="small"
+            clearable
+            style="width: 200px"
+          />
+          <el-button v-if="canWrite" type="primary" size="small" @click="openProvider()">
+            新增供应商
+          </el-button>
+        </div>
       </div>
-      <el-table
-        :data="filteredProviders"
-        size="small"
-        v-loading="loading"
-        empty-text="还没有供应商，先新增一个"
-      >
-        <el-table-column prop="name" label="标识" width="140" show-overflow-tooltip />
+      <el-table :data="filteredProviders" size="small" v-loading="loading" show-overflow-tooltip>
+        <template #empty>
+          <div class="cp-empty">
+            <p>
+              {{
+                providerKeyword
+                  ? '没有匹配的供应商'
+                  : '还没有供应商。供应商 = 一条上游连接（地址 + 密钥 + 适配器插件）。'
+              }}
+            </p>
+            <div v-if="!providerKeyword && canWrite" class="cp-empty-actions">
+              <el-button type="primary" size="small" @click="openQuick">快速接入第一家</el-button>
+              <el-button size="small" @click="openProvider()">手动新增供应商</el-button>
+            </div>
+          </div>
+        </template>
+        <el-table-column label="标识" width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="cp-logo-cell">
+              <ProviderLogo :name="row.name" :base-url="row.baseUrl" :plugin="row.plugin" :size="18" />
+              <span>{{ row.name }}</span>
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="plugin" label="插件" width="90" show-overflow-tooltip />
         <el-table-column prop="baseUrl" label="上游地址" min-width="260" show-overflow-tooltip />
         <el-table-column label="密钥" width="130">
@@ -699,11 +855,21 @@ onMounted(load)
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="canWrite" link size="small" @click="openProvider(row)">编辑</el-button>
-            <el-button v-if="canWrite" link size="small" @click="checkHealth(row)">探活</el-button>
-            <el-button v-if="canWrite" link size="small" type="danger" @click="removeProvider(row)">删除</el-button>
+            <div class="cp-actions-cell">
+              <el-button v-if="canWrite" link size="small" @click="openProvider(row)">编辑</el-button>
+              <el-button
+                v-if="canWrite"
+                link
+                size="small"
+                :loading="healthRowId === row.id"
+                @click="checkHealth(row)"
+              >
+                探活
+              </el-button>
+              <el-button v-if="canWrite" link size="small" type="danger" @click="removeProvider(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -714,16 +880,21 @@ onMounted(load)
         <div>
           <h3>模型实例</h3>
           <div class="desc">
-            优先级越小越先尝试；权重决定同优先级内的分流比例。能力标签：绿=支持，红=不支持，黄=无法判定，灰=未探测
+            <strong>优先级与权重只在「同一个对外模型名」的多条实例之间比较，不同模型名互不比较</strong
+            >：优先级越小越先尝试（故障转移），同优先级内按权重分流；权重填 0 = 不参与调度。<br />
+            能力标签：绿=支持，红=不支持，黄=无法判定，灰=未探测
           </div>
         </div>
+        <!-- 页头刻意不放任何操作按钮：创建动作跟对象走 ——
+             供应商卡片管「新增供应商」，这里管「新增模型」（手填，给已有上游补一条）。
+             「批量探测能力」是对已有行的运维动作，和搜索框同组放一起。 -->
         <div class="cp-row">
           <el-input
             v-model="modelKeyword"
-            placeholder="搜索模型 / 供应商..."
+            placeholder="搜索对外名 / 上游名 / 供应商..."
             size="small"
             clearable
-            style="width: 210px"
+            style="width: 250px"
           />
           <el-button
             v-if="canWrite"
@@ -733,15 +904,93 @@ onMounted(load)
           >
             批量探测能力
           </el-button>
+          <el-button v-if="canWrite" type="primary" size="small" @click="openModel()">
+            新增模型
+          </el-button>
         </div>
       </div>
-      <el-table :data="filteredModels" size="small" v-loading="loading" empty-text="还没有模型实例">
+      <!-- 勾选后才出现的操作条：不占页头，也不挤走搜索框 -->
+      <div v-if="selectedModels.length" class="cp-bulk-bar">
+        <span class="cp-bulk-bar__count">
+          已选 <strong>{{ selectedModels.length }}</strong> 条
+        </span>
+        <el-button size="small" @click="clearModelSelection">取消选择</el-button>
+        <el-button size="small" type="danger" :loading="bulkDeleting" @click="bulkDeleteModels">
+          批量删除
+        </el-button>
+      </div>
+      <el-table
+        ref="modelTableRef"
+        :data="models"
+        size="small"
+        v-loading="modelLoading"
+        show-overflow-tooltip
+        row-key="id"
+        @selection-change="selectedModels = $event"
+      >
+        <!-- reserve-selection：跨页保留勾选（清181 条要翻好几页）。
+             它要求表格必须有 row-key，否则 EP 会直接 assert 报错。 -->
+        <el-table-column type="selection" width="42" :reserve-selection="true" />
+        <template #empty>
+          <div class="cp-empty">
+            <p>
+              {{
+                modelKeyword
+                  ? '没有匹配的模型实例'
+                  : '还没有模型实例。模型 =「对外模型名 × 供应商」的一条调度记录。'
+              }}
+            </p>
+            <div v-if="!modelKeyword && canWrite" class="cp-empty-actions">
+              <el-button type="primary" size="small" @click="openImport()">从上游导入</el-button>
+              <el-button size="small" @click="openModel()">手动添加</el-button>
+            </div>
+          </div>
+        </template>
         <el-table-column prop="modelName" label="对外模型名" min-width="170" show-overflow-tooltip />
-        <el-table-column prop="providerName" label="供应商" width="110" show-overflow-tooltip />
+        <el-table-column label="供应商" width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="cp-logo-cell">
+              <ProviderLogo
+                :name="row.providerName"
+                :base-url="providerOf(row.providerId)?.baseUrl"
+                :plugin="row.plugin"
+                :size="16"
+              />
+              <span>{{ row.providerName }}</span>
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="upstreamModel" label="上游模型名" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="priority" label="优先级" width="76" align="right" />
+        <!-- 优先级是**组内**字段：只在同一个对外模型名的多条实例之间比较。
+             光看列名会读成全局排名（99 / 1 / 100 三条不同模型名放一起尤其误导），
+             所以列头挂一个问号，把作用域和你眼前这几行的例子一起讲清楚。 -->
+        <el-table-column prop="priority" label="优先级" width="88" align="right">
+          <template #header>
+            <span class="cp-th-tip">
+              优先级
+              <el-tooltip placement="top" effect="light" :show-after="120">
+                <template #content>
+                  <div class="cp-th-tip__body">
+                    <strong>只在同一个「对外模型名」的多条实例之间比较</strong>
+                    <p>数字越小越先尝试；整档失败或熔断了，才轮到下一档。</p>
+                    <p>
+                      不同对外模型名之间<strong>互不比较</strong> ——
+                      glm-5.4 的 1 和 kimi-k3 的 100 没有可比性，它们不竞争。
+                    </p>
+                    <p>同优先级内按权重分流；权重填 0 表示该实例不参与调度。</p>
+                  </div>
+                </template>
+                <el-icon class="cp-th-tip__icon"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="weight" label="权重" width="70" align="right" />
-        <el-table-column label="能力探测" min-width="260">
+        <!-- min-width 400 而不是 260：7 个能力标签实测要 ~385px，
+             260 的基础宽度分完剩余空间后只有 ~407px，贴着边，多一个标签就换行。
+             这一列是 min-width（自适应），加大它会从「对外模型名 / 上游模型名」
+             那两列分到更多宽度 —— 那两列都带 show-overflow-tooltip，变窄也不丢信息。 -->
+        <el-table-column label="能力探测" min-width="400">
           <template #default="{ row }">
             <div
               class="cp-cap-cell"
@@ -767,22 +1016,38 @@ onMounted(load)
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
-            <el-button
-              v-if="canWrite"
-              link
-              size="small"
-              :loading="capabilityProbingId === row.id"
-              @click="probeOneModel(row)"
-            >
-              探测能力
-            </el-button>
-            <el-button v-if="canWrite" link size="small" @click="openModel(row)">编辑</el-button>
-            <el-button v-if="canWrite" link size="small" type="danger" @click="removeModel(row)">删除</el-button>
+            <div class="cp-actions-cell">
+              <el-button
+                v-if="canWrite"
+                link
+                size="small"
+                :loading="capabilityProbingId === row.id"
+                @click="probeOneModel(row)"
+              >
+                探测能力
+              </el-button>
+              <el-button v-if="canWrite" link size="small" @click="openModel(row)">编辑</el-button>
+              <el-button v-if="canWrite" link size="small" type="danger" @click="removeModel(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
+      <!-- 分页是服务端的：total 来自后端，翻页/改每页条数都重新打接口。
+           搜索同样走后端（keyword 一次 OR 对外名/上游名/供应商名），所以不需要「查询」按钮。 -->
+      <div class="cp-table-footer">
+        <el-pagination
+          v-model:current-page="modelPageNo"
+          v-model:page-size="modelPageSize"
+          :total="modelTotal"
+          :page-sizes="[20, 50, 100, 200]"
+          layout="total, sizes, prev, pager, next"
+          size="small"
+          @current-change="loadModels"
+          @size-change="loadModels"
+        />
+      </div>
     </div>
 
     <!-- 供应商表单 -->
@@ -861,7 +1126,28 @@ onMounted(load)
       <el-form label-width="130px">
         <el-form-item label="供应商">
           <el-select v-model="modelForm.providerId" style="width: 100%">
-            <el-option v-for="p in providers" :key="p.id" :label="`${p.name}（${p.plugin}）`" :value="p.id" />
+            <template #label="{ label }">
+              <span class="cp-logo-cell">
+                <ProviderLogo
+                  :name="providerOf(modelForm.providerId)?.name"
+                  :base-url="providerOf(modelForm.providerId)?.baseUrl"
+                  :plugin="providerOf(modelForm.providerId)?.plugin"
+                  :size="16"
+                />
+                <span>{{ label }}</span>
+              </span>
+            </template>
+            <el-option
+              v-for="p in providers"
+              :key="p.id"
+              :label="`${p.name}（${p.plugin}）`"
+              :value="p.id"
+            >
+              <span class="cp-logo-cell">
+                <ProviderLogo :name="p.name" :base-url="p.baseUrl" :plugin="p.plugin" :size="18" />
+                <span>{{ p.name }}（{{ p.plugin }}）</span>
+              </span>
+            </el-option>
           </el-select>
         </el-form-item>
         <el-form-item label="对外模型名">
@@ -877,31 +1163,14 @@ onMounted(load)
           </div>
         </el-form-item>
         <el-form-item label="上游模型名">
-          <div style="display: flex; gap: 6px; width: 100%">
-            <el-select
-              v-if="upstreamOptions.length"
-              v-model="modelForm.upstreamModel"
-              filterable
-              allow-create
-              placeholder="从上游清单里选，或直接输入"
-              style="flex: 1"
-              @change="onUpstreamPicked"
-            >
-              <el-option v-for="name in upstreamOptions" :key="name" :label="name" :value="name" />
-            </el-select>
-            <el-input
-              v-else
-              v-model="modelForm.upstreamModel"
-              placeholder="deepseek-chat（真正发给上游的）"
-              style="flex: 1"
-              @input="syncModelNameFromUpstream"
-            />
-            <el-button size="small" :loading="upstreamFetching" @click="fetchUpstreamForModelForm">
-              拉取清单
-            </el-button>
-          </div>
+          <el-input
+            v-model="modelForm.upstreamModel"
+            placeholder="deepseek-chat（真正发给上游的）"
+            @input="syncModelNameFromUpstream"
+          />
           <div style="color: var(--cp-text-dim); font-size: 12px; margin-top: 4px">
-            点「拉取清单」可以直接从上游问「你有哪些模型」，不用去猜模型名。
+            这里<strong>不向上游拉清单</strong> —— 手动添加就是逐条手填；
+            要按上游清单批量挑，走「从已有供应商导入」。
             「对外模型名」没被人工改过时会自动跟着它填。
           </div>
         </el-form-item>
@@ -935,7 +1204,18 @@ onMounted(load)
       <el-form label-width="110px">
         <el-form-item label="上游">
           <el-select v-model="quick.preset" style="width: 100%" @change="onPresetChange">
-            <el-option v-for="p in presets" :key="p.key" :label="p.label" :value="p.key" />
+            <template #label="{ label }">
+              <span class="cp-logo-cell">
+                <ProviderLogo :preset-key="String(quick.preset)" :name="String(label)" :size="16" />
+                <span>{{ label }}</span>
+              </span>
+            </template>
+            <el-option v-for="p in presets" :key="p.key" :label="p.label" :value="p.key">
+              <span class="cp-logo-cell">
+                <ProviderLogo :preset-key="p.key" :name="p.label" :size="18" />
+                <span>{{ p.label }}</span>
+              </span>
+            </el-option>
           </el-select>
           <div
             v-if="currentPreset()?.note"
@@ -1005,12 +1285,28 @@ onMounted(load)
       <el-form label-width="120px">
         <el-form-item label="供应商">
           <el-select v-model="importProviderId" style="width: 100%" @change="probeForImport">
+            <template #label="{ label }">
+              <span class="cp-logo-cell">
+                <ProviderLogo
+                  :name="providerOf(importProviderId)?.name"
+                  :base-url="providerOf(importProviderId)?.baseUrl"
+                  :plugin="providerOf(importProviderId)?.plugin"
+                  :size="16"
+                />
+                <span>{{ label }}</span>
+              </span>
+            </template>
             <el-option
               v-for="p in providers"
               :key="p.id"
               :label="`${p.name}（${p.plugin}）`"
               :value="p.id"
-            />
+            >
+              <span class="cp-logo-cell">
+                <ProviderLogo :name="p.name" :base-url="p.baseUrl" :plugin="p.plugin" :size="18" />
+                <span>{{ p.name }}（{{ p.plugin }}）</span>
+              </span>
+            </el-option>
           </el-select>
         </el-form-item>
         <el-form-item label=" ">
@@ -1024,25 +1320,90 @@ onMounted(load)
         </el-form-item>
 
         <el-form-item v-if="importProbe?.ok" label="选择模型">
-          <div style="width: 100%">
-            <div style="margin-bottom: 6px; font-size: 12px; color: var(--cp-text-dim)">
-              上游共 {{ importProbe.count }} 个；已建过的会自动跳过。对外模型名默认与上游相同，
-              导入后可以在列表里逐条改成别名。
+          <div class="cp-import">
+            <!-- 过滤 + 全选范围：勾选范围必须永远等于屏幕上看得见的范围 -->
+            <div class="cp-import-bar">
+              <el-input
+                v-model="importKeyword"
+                placeholder="过滤模型名..."
+                size="small"
+                clearable
+                style="width: 190px"
+              />
+              <el-checkbox v-model="importHideOther" size="small">只看疑似对话模型</el-checkbox>
+              <div class="cp-import-bar__actions">
+                <el-button size="small" @click="selectImportVisible">
+                  选中当前 {{ importHideOther ? importMatchedChat.length : importMatched.length }} 个
+                </el-button>
+                <el-button size="small" :disabled="!importSelected.length" @click="clearImportSelection">
+                  清空
+                </el-button>
+              </div>
             </div>
+
+            <div class="cp-import-stats">
+              上游 {{ importProbe.count }} 个 · 疑似对话 {{ importChatTotal }} · 其它
+              {{ importOtherTotal }} · 已建 {{ importKnown.size }} · 已勾
+              <strong>{{ importSelected.length }}</strong>
+            </div>
+
             <el-checkbox-group v-model="importSelected">
-              <div style="display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 240px; overflow: auto">
-                <el-checkbox v-for="name in importProbe.models" :key="name" :value="name" :label="name">
-                  {{ name }}
-                </el-checkbox>
+              <div class="cp-import-list">
+                <div class="cp-import-group">疑似对话模型（{{ importMatchedChat.length }}）</div>
+                <div class="cp-import-grid">
+                  <el-checkbox
+                    v-for="name in importMatchedChat"
+                    :key="name"
+                    :value="name"
+                    :disabled="importKnown.has(name)"
+                  >
+                    {{ name }}
+                  </el-checkbox>
+                  <span v-if="!importMatchedChat.length" class="cp-import-none">没有匹配的模型</span>
+                </div>
+
+                <template v-if="importHideOther">
+                  <div v-if="importMatchedOther.length" class="cp-import-folded">
+                    另有 {{ importMatchedOther.length }} 个非对话模型（TTS / ASR / 向量 / 生图…）已折叠
+                    <el-button link size="small" @click="importHideOther = false">展开</el-button>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="cp-import-group">其它（{{ importMatchedOther.length }}）</div>
+                  <div class="cp-import-grid">
+                    <el-checkbox
+                      v-for="name in importMatchedOther"
+                      :key="name"
+                      :value="name"
+                      :disabled="importKnown.has(name)"
+                    >
+                      {{ name }}
+                    </el-checkbox>
+                    <span v-if="!importMatchedOther.length" class="cp-import-none">没有匹配的模型</span>
+                  </div>
+                </template>
               </div>
             </el-checkbox-group>
+
+            <div class="cp-import-hint">
+              默认一个都不勾：上游清单是「这个账号能用的<strong>全部</strong>模型」，
+              其中 TTS / ASR / 向量 / 生图在这个网关里调不通，全量导入只会污染调度表。
+              只挑你要对外暴露的那几个；对外模型名默认与上游相同，导入后可逐条改成别名。
+            </div>
           </div>
         </el-form-item>
 
         <el-form-item v-if="importProbe?.ok" label="统一默认值">
-          <div class="cp-row" style="gap: 10px; flex-wrap: wrap">
+          <div class="cp-row" style="gap: 14px; flex-wrap: wrap; align-items: center">
             <span>优先级 <el-input-number v-model="importDefaults.priority" :min="1" size="small" style="width: 100px" /></span>
             <span>权重 <el-input-number v-model="importDefaults.weight" :min="0" size="small" style="width: 100px" /></span>
+            <span class="cp-import-enabled">
+              <el-switch v-model="importDefaults.enabled" active-text="启用" inactive-text="停用" />
+              <span class="cp-import-enabled__tip">
+                默认停用：导入 ≠ 上线。先「批量探测能力」，只启用探测通过的，
+                否则调不通的模型会参与调度、污染故障转移。
+              </span>
+            </span>
           </div>
         </el-form-item>
       </el-form>
@@ -1054,7 +1415,7 @@ onMounted(load)
           :loading="importBusy"
           @click="doImport"
         >
-          导入选中的 {{ importSelected.length }} 个模型
+          导入 {{ importSelected.length }} 个{{ importDefaults.enabled ? '' : '（停用）' }}
         </el-button>
       </template>
     </el-dialog>
@@ -1085,7 +1446,7 @@ onMounted(load)
             </el-button>
           </div>
         </div>
-        <el-table :data="capabilityRows" size="small" empty-text="没有探测结果">
+        <el-table :data="capabilityRows" size="small" empty-text="没有探测结果" show-overflow-tooltip>
           <el-table-column prop="label" label="能力项" width="100" />
           <el-table-column label="结论" width="96">
             <template #default="{ row }">

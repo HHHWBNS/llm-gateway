@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api, type AdminUser } from '../api'
-import { showToast, state } from '../store'
+import { confirmDialog, showToast, state } from '../store'
 
 const rows = ref<AdminUser[]>([])
 const loading = ref(false)
@@ -112,7 +112,11 @@ async function save(): Promise<void> {
 }
 
 async function remove(row: AdminUser): Promise<void> {
-  if (!window.confirm(`确认删除账号「${row.username}」？`)) return
+  const ok = await confirmDialog(`确认删除账号「${row.username}」？`, {
+    confirmText: '删除',
+    title: '删除账号',
+  })
+  if (!ok) return
   try {
     await api.del(`/admin/v1/admins/${row.id}`)
     showToast('账号已删除')
@@ -174,7 +178,7 @@ onMounted(load)
           </div>
         </div>
       </div>
-      <el-table :data="rows" size="small" v-loading="loading" empty-text="没有账号">
+      <el-table :data="rows" size="small" v-loading="loading" empty-text="没有账号" show-overflow-tooltip>
         <el-table-column prop="username" label="用户名" min-width="130" />
         <el-table-column prop="displayName" label="显示名" min-width="120" />
         <el-table-column label="角色" width="130">
@@ -201,16 +205,18 @@ onMounted(load)
         </el-table-column>
         <el-table-column v-if="canWrite" label="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button link size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button
-              v-if="row.id !== state.user?.id"
-              link
-              size="small"
-              type="danger"
-              @click="remove(row)"
-            >
-              删除
-            </el-button>
+            <div class="cp-actions-cell">
+              <el-button link size="small" @click="openEdit(row)">编辑</el-button>
+              <el-button
+                v-if="row.id !== state.user?.id"
+                link
+                size="small"
+                type="danger"
+                @click="remove(row)"
+              >
+                删除
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -231,7 +237,7 @@ onMounted(load)
       >
         <code>{{ permission }}</code>：{{ note }}
       </div>
-      <el-table :data="Object.entries(roleMatrix?.matrix ?? {}).map(([permission, roles]) => ({ permission, roles }))" size="small">
+      <el-table :data="Object.entries(roleMatrix?.matrix ?? {}).map(([permission, roles]) => ({ permission, roles }))" size="small" show-overflow-tooltip>
         <el-table-column label="权限点" min-width="220">
           <template #default="{ row }">
             {{ permissionLabel(row.permission) }}

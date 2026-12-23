@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api, type AlertEvent, type AlertRule, type BillingReport, type MonthlyBilling, type Paged } from '../api'
-import { showToast, state } from '../store'
+import { confirmDialog, showToast, state } from '../store'
 import BarChart from '../components/BarChart.vue'
 
 const monthly = ref<MonthlyBilling | null>(null)
@@ -124,7 +124,11 @@ async function toggleRule(rule: AlertRule): Promise<void> {
 }
 
 async function deleteRule(rule: AlertRule): Promise<void> {
-  if (!window.confirm(`确认删除规则「${rule.name}」？`)) return
+  const ok = await confirmDialog(`确认删除规则「${rule.name}」？`, {
+    confirmText: '删除',
+    title: '删除告警规则',
+  })
+  if (!ok) return
   try {
     await api.del(`/admin/v1/alerts/rules/${rule.id}`)
     await load()
@@ -220,7 +224,7 @@ onMounted(load)
             <div class="desc">按密钥统计，配额为 0 表示不限</div>
           </div>
         </div>
-        <el-table :data="monthly?.keys ?? []" size="small" empty-text="没有密钥" max-height="260">
+        <el-table :data="monthly?.keys ?? []" size="small" empty-text="没有密钥" max-height="260" show-overflow-tooltip>
           <el-table-column prop="name" label="密钥" min-width="130" />
           <el-table-column label="已用 / 配额" min-width="180">
             <template #default="{ row }">
@@ -254,7 +258,7 @@ onMounted(load)
             <div class="desc">区间内 token 与成本</div>
           </div>
         </div>
-        <el-table :data="realtime?.byModel ?? []" size="small" empty-text="区间内没有请求">
+        <el-table :data="realtime?.byModel ?? []" size="small" empty-text="区间内没有请求" show-overflow-tooltip>
           <el-table-column prop="modelName" label="模型" min-width="150" />
           <el-table-column label="请求" width="90">
             <template #default="{ row }">{{ fmt(row.requests) }}</template>
@@ -279,7 +283,7 @@ onMounted(load)
             <el-button size="small" type="primary" @click="ruleDialog = true">新增规则</el-button>
           </div>
         </div>
-        <el-table :data="rules" size="small" empty-text="没有告警规则">
+        <el-table :data="rules" size="small" empty-text="没有告警规则" show-overflow-tooltip>
           <el-table-column prop="name" label="名称" min-width="140" />
           <el-table-column label="指标" min-width="150">
             <template #default="{ row }">{{ METRIC_LABELS[row.metric] ?? row.metric }}</template>
@@ -318,7 +322,7 @@ onMounted(load)
           <div class="desc">最近 20 条</div>
         </div>
       </div>
-      <el-table :data="events" size="small" empty-text="没有告警事件">
+      <el-table :data="events" size="small" empty-text="没有告警事件" show-overflow-tooltip>
         <el-table-column prop="createdAt" label="时间（UTC）" width="180" />
         <el-table-column prop="ruleName" label="规则" min-width="150" />
         <el-table-column prop="metric" label="指标" width="150" />

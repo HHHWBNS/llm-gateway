@@ -3,6 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 
 import { api, type AdminAuditRow, type ConversationRow, type Paged, type RequestLog } from '../api'
 import { showToast } from '../store'
+import ProviderLogo from '../components/ProviderLogo.vue'
 
 const tab = ref('requests')
 
@@ -211,7 +212,14 @@ onMounted(loadRequests)
             </el-table-column>
             <el-table-column prop="createdAt" label="时间（UTC）" width="170" />
             <el-table-column prop="modelName" label="模型" width="130" />
-            <el-table-column prop="providerName" label="供应商" width="120" />
+            <el-table-column label="供应商" width="130" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="cp-logo-cell">
+                  <ProviderLogo :name="row.providerName" :size="16" />
+                  <span>{{ row.providerName }}</span>
+                </span>
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="120">
               <template #default="{ row }">
                 <span class="cp-tag" :class="statusTag(row.status)">{{ row.status }}</span>
@@ -263,7 +271,7 @@ onMounted(loadRequests)
           <el-button size="small" :loading="loading" @click="auditPage = 1; loadAudits()">查询</el-button>
         </div>
         <div>
-          <el-table :data="audits" size="small" v-loading="loading" empty-text="没有操作记录">
+          <el-table :data="audits" size="small" v-loading="loading" empty-text="没有操作记录" show-overflow-tooltip>
             <el-table-column prop="createdAt" label="时间（UTC）" width="180" />
             <el-table-column prop="actorName" label="操作人" width="120" />
             <el-table-column prop="action" label="动作" width="170" />
@@ -314,7 +322,7 @@ onMounted(loadRequests)
           开启采样后这里才有数据；采样内容属于敏感信息，请按合规要求使用。
         </div>
         <div>
-          <el-table :data="conversations" size="small" v-loading="loading" empty-text="没有采样数据（可能未开启采样）">
+          <el-table :data="conversations" size="small" v-loading="loading" empty-text="没有采样数据（可能未开启采样）" show-overflow-tooltip>
             <el-table-column prop="traceId" label="traceId" width="220">
               <template #default="{ row }">
                 <span class="cp-mono">{{ row.traceId }}</span>
@@ -358,7 +366,15 @@ onMounted(loadRequests)
           <el-descriptions-item label="traceId">{{ (detail.request as Record<string, unknown>)?.traceId }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ (detail.request as Record<string, unknown>)?.status }}</el-descriptions-item>
           <el-descriptions-item label="模型">{{ (detail.request as Record<string, unknown>)?.modelName }}</el-descriptions-item>
-          <el-descriptions-item label="供应商">{{ (detail.request as Record<string, unknown>)?.providerName }}</el-descriptions-item>
+          <el-descriptions-item label="供应商">
+            <span class="cp-logo-cell">
+              <ProviderLogo
+                :name="(detail.request as Record<string, unknown>)?.providerName as string"
+                :size="16"
+              />
+              <span>{{ (detail.request as Record<string, unknown>)?.providerName }}</span>
+            </span>
+          </el-descriptions-item>
           <el-descriptions-item label="输入 Token">{{ (detail.request as Record<string, unknown>)?.promptTokens }}</el-descriptions-item>
           <el-descriptions-item label="输出 Token">{{ (detail.request as Record<string, unknown>)?.completionTokens }}</el-descriptions-item>
           <el-descriptions-item label="TTFT">{{ (detail.request as Record<string, unknown>)?.ttftMs }} ms</el-descriptions-item>
@@ -377,7 +393,7 @@ onMounted(loadRequests)
 
         <div v-if="(detail.relatedAdminActions as unknown[])?.length" style="margin-top: 14px">
           <h4 style="margin: 0 0 8px">关联的管理操作</h4>
-          <el-table :data="detail.relatedAdminActions as AdminAuditRow[]" size="small">
+          <el-table :data="detail.relatedAdminActions as AdminAuditRow[]" size="small" show-overflow-tooltip>
             <el-table-column prop="createdAt" label="时间" width="180" />
             <el-table-column prop="actorName" label="操作人" width="120" />
             <el-table-column prop="action" label="动作" width="160" />

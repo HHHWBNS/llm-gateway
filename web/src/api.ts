@@ -144,6 +144,28 @@ function formatDetail(detail: unknown, status: number): string {
 
 export const api = {
   get: <T>(path: string, query?: Query) => request<T>('GET', path, { query }),
+  /**
+   * 把一个分页列表接口**拉全**：后端 `pageSize` 上限是 200，超过就逐页拼。
+   *
+   * 只给「确实需要全量」的场景用：下拉选择器、跨页的集合运算（「哪些已存在」）、
+   * 要按 id 反查的内存索引。**表格展示一律走真正的分页** ——
+   * 以前两处写死 `pageSize: 200`，数据一多就是「拉不全还不报错」：
+   * 第 201 条起静默消失，而 `total` 变了前端根本不看。
+   */
+  getAll: async <T>(path: string, query?: Query): Promise<T[]> => {
+    const items: T[] = []
+    let page = 1
+    for (;;) {
+      const res = await request<Paged<T>>('GET', path, {
+        query: { ...query, page, pageSize: 200 },
+      })
+      items.push(...res.items)
+      // 两个终止条件缺一不可：某页返回空（页码越界）说明没有下一页了，
+      // 而 total 拿满说明够了 —— 只判 total 的话，total 不准时会一直翻下去。
+      if (res.items.length === 0 || items.length >= res.total) return items
+      page += 1
+    }
+  },
   post: <T>(path: string, body?: unknown, query?: Query) =>
     request<T>('POST', path, { body, query }),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, { body }),
@@ -205,6 +227,14 @@ export interface ImportResult {
   createdCount: number
   skipped: string[]
   failed: Array<{ model: string; error: string }>
+  configVersion: number
+}
+
+/** `POST /admin/v1/models/bulk-delete` 的结果（多选删除） */
+export interface BulkDeleteResult {
+  deleted: number
+  /** 请求里有、但库里已经没有的 id（多选期间被别人删了）—— 不算错误，原样回报 */
+  notFound: number[]
   configVersion: number
 }
 

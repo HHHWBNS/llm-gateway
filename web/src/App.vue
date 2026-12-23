@@ -1,18 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import {
-  CircleCheck,
-  CircleClose,
-  CloseBold,
   Connection,
   Document,
-  InfoFilled,
   Key,
   Monitor,
   SwitchButton,
   User,
   Wallet,
-  Warning,
 } from '@element-plus/icons-vue'
 
 import LoginView from './views/LoginView.vue'
@@ -22,15 +17,15 @@ import KeysView from './views/KeysView.vue'
 import LogsView from './views/LogsView.vue'
 import BillingView from './views/BillingView.vue'
 import AccountsView from './views/AccountsView.vue'
+import ToastStack from './components/ToastStack.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import {
   bootstrapSession,
   clearSession,
   currentView,
-  dismissToast,
   isAuthenticated,
   navigate,
   state,
-  toasts,
   VIEWS,
 } from './store'
 
@@ -50,13 +45,6 @@ const VIEW_ICONS = {
   Document,
   Wallet,
   User,
-} as const
-
-const TOAST_ICONS = {
-  success: CircleCheck,
-  error: CircleClose,
-  warning: Warning,
-  info: InfoFilled,
 } as const
 
 const currentViewMeta = computed(() => VIEWS.find((view) => view.key === currentView.value))
@@ -139,33 +127,11 @@ function logout(): void {
         </div>
       </main>
     </div>
-
-    <div class="cp-toast-stack" aria-live="polite">
-      <transition-group name="cp-toast">
-        <div
-          v-for="item in toasts"
-          :key="item.id"
-          class="cp-toast-bubble"
-          :class="item.type"
-          role="alert"
-        >
-          <div class="cp-toast-icon">
-            <el-icon><component :is="TOAST_ICONS[item.type]" /></el-icon>
-          </div>
-          <div class="cp-toast-body">
-            <strong>{{ item.title }}</strong>
-            <span>{{ item.message }}</span>
-          </div>
-          <button
-            type="button"
-            class="cp-toast-close"
-            aria-label="关闭提示"
-            @click="dismissToast(item.id)"
-          >
-            <el-icon><CloseBold /></el-icon>
-          </button>
-        </div>
-      </transition-group>
-    </div>
   </div>
+
+  <!-- 全局 UI：**唯一**的提示出口 + 唯一的确认框。
+       刻意放在 `v-else` 布局之外 —— 登录失败、密码输错这些提示发生在未登录页，
+       挂在布局里的话它们会被 `v-if` 一起渲染掉，用户点了「登录」却什么都没看到。 -->
+  <ToastStack />
+  <ConfirmDialog />
 </template>

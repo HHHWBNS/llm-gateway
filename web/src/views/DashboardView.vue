@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from "vue";
 
 import { api, type Overview, type PurgePreview } from "../api";
-import { showToast, state } from "../store";
+import { confirmDialog, showToast, state } from "../store";
 import BarChart from "../components/BarChart.vue";
+import ProviderLogo from "../components/ProviderLogo.vue";
 
 const windowKey = ref("15m");
 const overview = ref<Overview | null>(null);
@@ -40,7 +41,11 @@ async function load(): Promise<void> {
 }
 
 async function resetBreakers(): Promise<void> {
-  if (!window.confirm("确认重置所有熔断器？仅在确认上游已恢复时使用。")) return;
+  const ok = await confirmDialog("确认重置所有熔断器？仅在确认上游已恢复时使用。", {
+    confirmText: "重置",
+    title: "重置熔断器",
+  });
+  if (!ok) return;
   try {
     const result = await api.post<{ cleared: number }>("/admin/v1/dashboard/breakers/reset");
     showToast(`已重置 ${result.cleared} 个熔断器`);
@@ -74,11 +79,12 @@ async function purgeLogs(): Promise<void> {
       );
       return;
     }
-    const ok = window.confirm(
+    const ok = await confirmDialog(
       `将删除（不可恢复）：\n` +
         `  请求日志 ${would.requests} 行（早于 ${preview.logRetentionDays} 天）\n` +
-        `  对话采样 ${would.conversations} 行（早于 ${preview.conversationRetentionDays} 天）\n\n` +
-        `这些是审计事实数据，删除后按 traceId 就查不到了。确认继续？`,
+        `  对话采样 ${would.conversations} 行（早于 ${preview.conversationRetentionDays} 天）\n` +
+        `这些是审计事实数据，删除后按 traceId 就查不到了。`,
+      { confirmText: "删除", title: "清理过期日志" },
     );
     if (!ok) return;
     const result = await api.post<PurgePreview>("/admin/v1/logs/purge");
@@ -235,9 +241,16 @@ onMounted(load);
           <div class="desc">窗口内按模型聚合；延迟分位来自逐条日志重算，不是估算值</div>
         </div>
       </div>
-      <el-table :data="overview?.byModel ?? []" size="small" empty-text="窗口内没有请求">
+      <el-table :data="overview?.byModel ?? []" size="small" empty-text="窗口内没有请求" show-overflow-tooltip>
         <el-table-column prop="modelName" label="模型" min-width="160" />
-        <el-table-column prop="providerName" label="供应商" min-width="140" />
+        <el-table-column label="供应商" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="cp-logo-cell">
+              <ProviderLogo :name="row.providerName" :size="16" />
+              <span>{{ row.providerName }}</span>
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="requests" label="请求" width="90" />
         <el-table-column label="错误率" width="100">
           <template #default="{ row }">{{ ((row.errorRate ?? 0) * 100).toFixed(2) }}%</template>
@@ -336,7 +349,7 @@ onMounted(load);
           <div class="desc">由进程内后台任务按周期评估（读旁路日志聚合 + 运行时指标）</div>
         </div>
       </div>
-      <el-table :data="overview?.recentAlerts ?? []" size="small" empty-text="没有告警事件">
+      <el-table :data="overview?.recentAlerts ?? []" size="small" empty-text="没有告警事件" show-overflow-tooltip>
         <el-table-column prop="createdAt" label="时间（UTC）" width="180" />
         <el-table-column prop="ruleName" label="规则" min-width="160" />
         <el-table-column label="严重度" width="100">
