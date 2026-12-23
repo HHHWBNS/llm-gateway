@@ -1,0 +1,6 @@
+# pnpm 12 安装后会检查「被忽略的构建脚本」：esbuild@0.21.3 的 postinstall 没被批准时，
+# 它会把 `pnpm dev` / `pnpm build` 直接判成失败（ERR_PNPM_IGNORED_BUILDS），
+# 表现为「依赖明明装好了、命令却跑不起来」。
+# 这里显式放行 esbuild。该文件由 pnpm 自动生成，删掉之后同样的报错会回来。
+allowBuilds:
+  esbuild: true
